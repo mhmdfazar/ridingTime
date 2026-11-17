@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <!--
+    If you are serving your web app in a path other than the root, change the
+    href value below to reflect the base path you are serving from.
+
+    The path provided below has to start and end with a slash "/" in order for
+    it to work correctly.
+
+    For more details:
+    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
+
+    This is a placeholder for base href that will be replaced by the value of
+    the `--base-href` argument provided to `flutter build`.
+  -->
+  <base href="$FLUTTER_BASE_HREF">
+
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="description" content="ridingTime - Dashboard Navigasi & Simulasi Rute A* untuk Pengendara Motor">
+
+  <!-- iOS meta tags & icons -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="ridingTime">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+
+  <!-- Favicon -->
+  <link rel="icon" type="image/png" href="favicon.png"/>
+
+  <title>ridingTime — Navigasi Rider & Rute A*</title>
+  <link rel="manifest" href="manifest.json">
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #0B1220;
+      overflow: hidden;
+      font-family: "Satoshi", "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    #rt-preloader {
+      position: fixed;
+      inset: 0;
+      z-index: 9999;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: linear-gradient(135deg, #0B3B1E 0%, #145A32 48%, #0B1220 100%);
+      color: #ffffff;
+      transition: opacity 280ms ease-out;
+    }
+    .rt-badge {
+      width: 72px;
+      height: 72px;
+      border-radius: 22px;
+      background: linear-gradient(135deg, #84CC16 0%, #16A34A 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 12px 32px rgba(34, 197, 94, 0.42);
+      animation: rt-pulse 1.5s ease-in-out infinite;
+    }
+    .rt-spinner {
+      width: 30px;
+      height: 30px;
+      border: 3px solid rgba(255, 255, 255, 0.28);
+      border-top-color: #ffffff;
+      border-radius: 50%;
+      animation: rt-spin 0.9s linear infinite;
+    }
+    .rt-title {
+      margin-top: 16px;
+      font-size: 24px;
+      font-weight: 800;
+      letter-spacing: -0.4px;
+    }
+    .rt-sub {
+      margin-top: 6px;
+      font-size: 13px;
+      color: rgba(255, 255, 255, 0.72);
+    }
+    @keyframes rt-spin {
+      to { transform: rotate(360deg); }
+    }
+    @keyframes rt-pulse {
+      0%, 100% { transform: scale(1); }
+      50% { transform: scale(1.05); }
+    }
+  </style>
+</head>
+<body>
+  <div id="rt-preloader" aria-label="Memuat aplikasi ridingTime">
+    <div class="rt-badge"><div class="rt-spinner"></div></div>
+    <div class="rt-title">ridingTime</div>
+    <div class="rt-sub">Menyiapkan peta & algoritma A*...</div>
+  </div>
+  <script>
+    window.addEventListener('flutter-first-frame', function () {
+      var loader = document.getElementById('rt-preloader');
+      if (!loader) return;
+      loader.style.opacity = '0';
+      window.setTimeout(function () {
+        if (loader && loader.parentNode) {
+          loader.parentNode.removeChild(loader);
+        }
+      }, 300);
+    });
+  </script>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>
