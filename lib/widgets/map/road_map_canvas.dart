@@ -1,30 +1,56 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../controllers/navigation_controller.dart';
 import '../../core/theme/app_theme.dart';
 import '../../models/astar_result.dart';
 import '../../models/ride_state.dart';
-import '../../models/waypoint.dart';
-import '../common/glow_button.dart';
-import 'road_map_painter.dart';
+import '../../models/road_network.dart';
+import '../dashboard/astar_explanation_sheet.dart';
 
-/// Kanvas peta jaringan jalan vektor yang luas (2800 x 1900) dan dapat digeser-geser (pan)
-/// serta di-zoom secara bebas, lengkap dengan navigasi turn-by-turn, kamera follow rider,
-/// animasi pencarian garis A*, dan pelacakan rider 60fps.
+/// TileProvider ringan khusus lingkungan pengujian widget agar `flutter test`
+/// tidak gagal saat mencoba mengunduh gambar ubin jaringan asli.
+class _TestTransparentTileProvider extends TileProvider {
+  _TestTransparentTileProvider();
+
+  static final Uint8List _transparentPng = Uint8List.fromList(<int>[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+    0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+    0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+    0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+  ]);
+
+  @override
+  ImageProvider getImage(TileCoordinates coordinates, TileLayer options) {
+    return MemoryImage(_transparentPng);
+  }
+}
+
+/// Peta asli detail berbasis [FlutterMap] khusus wilayah **Kota Serang & Kabupaten Serang**
+/// (gratis tanpa API Key, tanpa watermark), mendukung OSRM real-road geometry,
+/// kurva Catmull-Rom Spline halus, serta marker motor top-down versi asli ridingTime.
 class RoadMapCanvas extends StatefulWidget {
   const RoadMapCanvas({
     super.key,
     required this.controller,
     this.isCompact = false,
+    this.fullBleed = false,
     this.topOverlayInset = 0.0,
+    this.bottomOverlayInset = 0.0,
   });
 
   final NavigationController controller;
   final bool isCompact;
+  final bool fullBleed;
   final double topOverlayInset;
+  final double bottomOverlayInset;
 
   @override
   State<RoadMapCanvas> createState() => _RoadMapCanvasState();
@@ -32,33 +58,60 @@ class RoadMapCanvas extends StatefulWidget {
 
 class _RoadMapCanvasState extends State<RoadMapCanvas>
     with TickerProviderStateMixin {
+  /// Light Mode: OpenStreetMap Standard (sangat detail: jalan utama, jalan kecil,
+  /// sungai, taman, RSUD, pasar, kampus, alun-alun) + fallback CartoDB Voyager retina.
+  static const String _lightTileUrl =
+      'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+  static const String _lightFallbackUrl =
+      'https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png';
+
+  /// Dark Mode: CartoDB Dark Matter retina (nama jalan & label tetap tajam).
+  static const String _darkTileUrl =
+      'https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png';
+
+  static const String _userAgentPackage = 'com.ridingtime.riding_time';
+
+  static final LatLngBounds _serangBounds = LatLngBounds(
+    SerangGeoBounds.southWest,
+    SerangGeoBounds.northEast,
+  );
+
+  late final MapController _mapController;
   late final AnimationController _searchController;
   late final AnimationController _rideController;
   late final AnimationController _pulseController;
   late final AnimationController _cameraController;
-  late final TransformationController _transformController;
+  late final TileProvider _tileProvider;
 
-  Animation<Matrix4>? _cameraAnimation;
-  Size _viewportSize = Size.zero;
-  bool _hasInitialFocus = false;
+  LatLng _camFromCenter = SerangGeoBounds.center;
+  LatLng _camToCenter = SerangGeoBounds.center;
+  double _camFromZoom = SerangGeoBounds.initialZoom;
+  double _camToZoom = SerangGeoBounds.initialZoom;
 
-  AStarResult? _cachedFollowResult;
-  ui.PathMetric? _cachedFollowMetric;
-  final RoadMapRenderCache _renderCache = RoadMapRenderCache();
-
+  bool _mapReady = false;
   int _lastSearchTriggerId = -1;
   int _lastRideActionNonce = -1;
   int _lastCameraFocusNonce = -1;
   SimulationSpeed _lastSpeed = SimulationSpeed.x1;
 
+  List<LatLng>? _cachedPolyPoints;
+  List<double> _cachedCumulativeKm = const [];
+  double _cachedTotalPolyKm = 0.0;
+
   @override
   void initState() {
     super.initState();
-    _transformController = TransformationController();
+    _mapController = MapController();
+    final isWidgetTest = WidgetsBinding.instance.runtimeType
+        .toString()
+        .contains('Test');
+    _tileProvider = isWidgetTest
+        ? _TestTransparentTileProvider()
+        : NetworkTileProvider();
 
     _searchController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 950),
+      duration: const Duration(milliseconds: 1200),
     )..addListener(() {
         if (widget.controller.searchProgress.value != _searchController.value) {
           widget.controller.searchProgress.value = _searchController.value;
@@ -92,40 +145,63 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
 
     _cameraController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 480),
-    )..addListener(() {
-        final anim = _cameraAnimation;
-        if (anim != null) {
-          _transformController.value = anim.value;
-        }
-      });
+      duration: const Duration(milliseconds: 440),
+    )..addListener(_onCameraAnimationTick);
 
     _lastSpeed = widget.controller.simulationSpeed;
     widget.controller.addListener(_handleControllerChange);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _syncAnimations();
-        _focusOnActiveRoute(animate: false);
       }
     });
   }
 
-  @override
-  void didUpdateWidget(covariant RoadMapCanvas oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.controller != widget.controller) {
-      oldWidget.controller.removeListener(_handleControllerChange);
-      widget.controller.addListener(_handleControllerChange);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          _syncAnimations();
-          _focusOnActiveRoute(animate: false);
-        }
-      });
+  void _onCameraAnimationTick() {
+    if (!_mapReady) return;
+    final t = Curves.easeOutCubic.transform(_cameraController.value);
+    final nextCenter = lerpLatLng(_camFromCenter, _camToCenter, t);
+    final nextZoom = (_camFromZoom + (_camToZoom - _camFromZoom) * t).clamp(
+      SerangGeoBounds.minZoom,
+      SerangGeoBounds.maxZoom,
+    );
+    _mapController.move(nextCenter, nextZoom);
+  }
+
+  void _animateCameraTo(
+    LatLng targetCenter,
+    double targetZoom, {
+    bool animate = true,
+  }) {
+    if (!_mapReady) return;
+    final clampedZoom = targetZoom.clamp(
+      SerangGeoBounds.minZoom,
+      SerangGeoBounds.maxZoom,
+    );
+    final clampedCenter = LatLng(
+      targetCenter.latitude.clamp(
+        SerangGeoBounds.southWest.latitude + 0.01,
+        SerangGeoBounds.northEast.latitude - 0.01,
+      ),
+      targetCenter.longitude.clamp(
+        SerangGeoBounds.southWest.longitude + 0.01,
+        SerangGeoBounds.northEast.longitude - 0.01,
+      ),
+    );
+    if (!animate) {
+      _cameraController.stop();
+      _mapController.move(clampedCenter, clampedZoom);
+      return;
     }
+    _camFromCenter = _mapController.camera.center;
+    _camFromZoom = _mapController.camera.zoom;
+    _camToCenter = clampedCenter;
+    _camToZoom = clampedZoom;
+    _cameraController.forward(from: 0.0);
   }
 
   void _handleControllerChange() {
+    if (!mounted) return;
     _syncAnimations();
   }
 
@@ -134,23 +210,28 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
 
     if (ctrl.searchTriggerId != _lastSearchTriggerId) {
       _lastSearchTriggerId = ctrl.searchTriggerId;
-      _rideController.stop(canceled: false);
+      _rideController.stop();
       _rideController.value = 0.0;
 
-      final stepsCount = ctrl.activeResult?.steps.length ?? 0;
-      if (stepsCount > 0 && ctrl.phase == RidePhase.searchingPath) {
-        final durationMs = (560 + stepsCount * 22).clamp(650, 1450);
-        _searchController.duration = Duration(milliseconds: durationMs);
+      final res = ctrl.activeResult;
+      if (res != null && res.found) {
+        final stepCount = res.steps.length;
+        final baseMs = (2400 + stepCount * 110).clamp(2400, 5400);
+        final scaledMs = (baseMs * ctrl.searchSpeed.durationFactor)
+            .round()
+            .clamp(750, 5400);
+        _searchController.duration = Duration(milliseconds: scaledMs);
         _searchController.forward(from: 0.0);
       } else {
-        _searchController.value = 0.0;
+        _searchController.stop();
+        _searchController.value = 1.0;
       }
     }
 
     if (ctrl.cameraFocusNonce != _lastCameraFocusNonce) {
       _lastCameraFocusNonce = ctrl.cameraFocusNonce;
-      if (_viewportSize.width > 0 && _viewportSize.height > 0) {
-        _focusOnActiveRoute(animate: _hasInitialFocus);
+      if (_mapReady) {
+        _focusOnActiveRoute(animate: true);
       }
     }
 
@@ -184,200 +265,164 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
   }
 
   Duration _computeRideDuration() {
-    final distKm = widget.controller.activeResult?.metrics.totalDistanceKm ?? 4.0;
-    final baseMs = (3800 + distKm * 1200).round().clamp(4500, 14500);
+    final distKm = widget.controller.activeResult?.metrics.totalDistanceKm ?? 6.0;
+    final baseMs = (3600 + distKm * 450).round().clamp(4400, 14500);
     final scaledMs = (baseMs / widget.controller.simulationSpeed.multiplier)
         .round()
         .clamp(1200, 14500);
     return Duration(milliseconds: scaledMs);
   }
 
-  /// Menempatkan kamera ke sekitar rute/rider aktif sambil menyisakan ruang peta
-  /// yang luas agar pengguna dapat langsung menggeser-geser ke seluruh penjuru kota.
   void _focusOnActiveRoute({required bool animate}) {
-    if (_viewportSize.width <= 0 || _viewportSize.height <= 0) return;
-
+    if (!_mapReady) return;
     final ctrl = widget.controller;
-    final worldSize = ctrl.map.worldSize;
     final res = ctrl.activeResult;
 
-    double minX;
-    double maxX;
-    double minY;
-    double maxY;
-
     if (res != null && res.found && res.polylinePoints.length >= 2) {
-      minX = double.infinity;
-      maxX = -double.infinity;
-      minY = double.infinity;
-      maxY = -double.infinity;
+      double minLat = double.infinity;
+      double maxLat = -double.infinity;
+      double minLng = double.infinity;
+      double maxLng = -double.infinity;
       for (final pt in res.polylinePoints) {
-        if (pt.dx < minX) minX = pt.dx;
-        if (pt.dx > maxX) maxX = pt.dx;
-        if (pt.dy < minY) minY = pt.dy;
-        if (pt.dy > maxY) maxY = pt.dy;
+        if (pt.latitude < minLat) minLat = pt.latitude;
+        if (pt.latitude > maxLat) maxLat = pt.latitude;
+        if (pt.longitude < minLng) minLng = pt.longitude;
+        if (pt.longitude > maxLng) maxLng = pt.longitude;
       }
-    } else {
-      final center = ctrl.riderOriginPosition;
-      minX = center.dx - 320;
-      maxX = center.dx + 320;
-      minY = center.dy - 240;
-      maxY = center.dy + 240;
+      final center = LatLng((minLat + maxLat) / 2, (minLng + maxLng) / 2);
+      final spanKm = math.max(
+        1.2,
+        haversineDistanceKm(LatLng(minLat, minLng), LatLng(maxLat, maxLng)),
+      );
+      // Zoom lebih dekat agar jaringan jalan & nama tempat Kota Serang langsung tajam.
+      final double targetZoom;
+      if (spanKm < 3.5) {
+        targetZoom = 14.5;
+      } else if (spanKm < 7.0) {
+        targetZoom = 13.6;
+      } else if (spanKm < 11.5) {
+        targetZoom = 12.9;
+      } else if (spanKm < 18.0) {
+        targetZoom = 12.1;
+      } else if (spanKm < 26.0) {
+        targetZoom = 11.4;
+      } else {
+        targetZoom = 10.9;
+      }
+      _animateCameraTo(center, targetZoom, animate: animate);
+      return;
     }
 
-    const padding = 240.0;
-    final boxW = math.max(360.0, (maxX - minX) + padding * 2);
-    final boxH = math.max(280.0, (maxY - minY) + padding * 2);
-
-    final fitScale = math.min(
-      _viewportSize.width / boxW,
-      _viewportSize.height / boxH,
+    _animateCameraTo(
+      ctrl.riderOriginPosition,
+      SerangGeoBounds.initialZoom,
+      animate: animate,
     );
-    // Jaga zoom default di rentang nyaman sehingga area kota di luar layar tetap luas & siap digeser.
-    final targetScale = fitScale.clamp(
-      widget.isCompact ? 0.52 : 0.65,
-      widget.isCompact ? 0.86 : 1.02,
-    );
-
-    final focusCenter = Offset((minX + maxX) / 2, (minY + maxY) / 2);
-    final targetMatrix = _matrixCenteredAt(
-      worldPoint: focusCenter,
-      scale: targetScale,
-      worldSize: worldSize,
-    );
-
-    _hasInitialFocus = true;
-    _animateCameraTo(targetMatrix, animate: animate);
   }
 
-  /// Menampilkan keseluruhan wilayah peta vektor kota (2800 x 1900).
-  void _fitWholeCity() {
-    if (_viewportSize.width <= 0 || _viewportSize.height <= 0) return;
-    final worldSize = widget.controller.map.worldSize;
-    final scale = math
-        .min(
-          _viewportSize.width / worldSize.width,
-          _viewportSize.height / worldSize.height,
-        )
-        .clamp(0.34, 1.2);
-    final matrix = _matrixCenteredAt(
-      worldPoint: Offset(worldSize.width / 2, worldSize.height / 2),
-      scale: scale,
-      worldSize: worldSize,
-    );
-    _animateCameraTo(matrix, animate: true);
+  void _fitWholeSerang() {
+    _animateCameraTo(const LatLng(-6.1220, 106.1420), 10.8, animate: true);
   }
 
-  Offset? _sampleActiveRiderPosition(double progress) {
-    final res = widget.controller.activeResult;
-    if (res == null || !res.found || res.nodePath.isEmpty) return null;
-    if (!identical(_cachedFollowResult, res)) {
-      _cachedFollowResult = res;
-      final path = ui.Path();
-      final map = widget.controller.map;
-      final origin = map.nodeById(res.nodePath.first);
-      if (origin == null) {
-        _cachedFollowMetric = null;
-        return null;
-      }
-      path.moveTo(origin.position.dx, origin.position.dy);
-      for (int i = 0; i < res.edgePath.length && i + 1 < res.nodePath.length; i++) {
-        final edge = map.edgeById(res.edgePath[i]);
-        final toNode = map.nodeById(res.nodePath[i + 1]);
-        if (edge == null || toNode == null) continue;
-        if (edge.controlPoint != null) {
-          path.quadraticBezierTo(
-            edge.controlPoint!.dx,
-            edge.controlPoint!.dy,
-            toNode.position.dx,
-            toNode.position.dy,
-          );
-        } else {
-          path.lineTo(toNode.position.dx, toNode.position.dy);
-        }
-      }
-      final metrics = path.computeMetrics().toList();
-      _cachedFollowMetric = metrics.isNotEmpty ? metrics.first : null;
+  void _zoomBy(double deltaZoom) {
+    if (!_mapReady) return;
+    final current = _mapController.camera;
+    _animateCameraTo(
+      current.center,
+      (current.zoom + deltaZoom).clamp(
+        SerangGeoBounds.minZoom,
+        SerangGeoBounds.maxZoom,
+      ),
+      animate: true,
+    );
+  }
+
+  /// Menghitung posisi dan sudut rotasi (dalam radian terhadap sumbu +X untuk
+  /// marker motor top-down) secara mulus mengikuti tiap titik kurva OSRM/Catmull-Rom.
+  (LatLng position, double canvasRotationRad)? _sampleRiderState(
+    AStarResult? res,
+    double progress,
+  ) {
+    if (res == null || !res.found || res.polylinePoints.length < 2) {
+      return null;
     }
-    final metric = _cachedFollowMetric;
-    if (metric == null || metric.length <= 0) return null;
-    final tangent = metric.getTangentForOffset(
-      metric.length * progress.clamp(0.0, 1.0),
-    );
-    return tangent?.position;
+    final pts = res.polylinePoints;
+    if (!identical(_cachedPolyPoints, pts)) {
+      _cachedPolyPoints = pts;
+      final cum = <double>[0.0];
+      double total = 0.0;
+      for (int i = 0; i < pts.length - 1; i++) {
+        total += haversineDistanceKm(pts[i], pts[i + 1]);
+        cum.add(total);
+      }
+      _cachedCumulativeKm = cum;
+      _cachedTotalPolyKm = math.max(0.001, total);
+    }
+
+    final targetDist = _cachedTotalPolyKm * progress.clamp(0.0, 1.0);
+    int segIdx = 0;
+    for (int i = 0; i < _cachedCumulativeKm.length - 1; i++) {
+      if (targetDist <= _cachedCumulativeKm[i + 1] ||
+          i == _cachedCumulativeKm.length - 2) {
+        segIdx = i;
+        break;
+      }
+    }
+
+    final segStart = _cachedCumulativeKm[segIdx];
+    final segEnd = _cachedCumulativeKm[segIdx + 1];
+    final segLen = math.max(1e-6, segEnd - segStart);
+    final localT = ((targetDist - segStart) / segLen).clamp(0.0, 1.0);
+
+    final a = pts[segIdx];
+    final b = pts[segIdx + 1];
+    final pos = lerpLatLng(a, b, localT);
+
+    // Gunakan lookahead singkat di sepanjang kurva agar sudut belok motor super halus.
+    final prevIdx = math.max(0, segIdx - 1);
+    final nextIdx = math.min(pts.length - 1, segIdx + 2);
+    final bearingDeg = bearingDegrees(pts[prevIdx], pts[nextIdx]);
+    // Motor top-down menghadap sumbu +X (Timur = 90° kompas), sehingga rotasi kanvas = bearing - 90°.
+    final canvasRad = (bearingDeg - 90.0) * math.pi / 180.0;
+    return (pos, canvasRad);
+  }
+
+  List<LatLng> _traveledPoints(AStarResult res, double progress) {
+    final pts = res.polylinePoints;
+    if (pts.length < 2 || progress <= 0.001) return const [];
+    if (progress >= 0.999) return pts;
+
+    final state = _sampleRiderState(res, progress);
+    if (state == null) return const [];
+    final targetDist = _cachedTotalPolyKm * progress.clamp(0.0, 1.0);
+    final out = <LatLng>[pts.first];
+    for (int i = 1; i < pts.length; i++) {
+      if (_cachedCumulativeKm[i] < targetDist) {
+        out.add(pts[i]);
+      } else {
+        break;
+      }
+    }
+    out.add(state.$1);
+    return out;
   }
 
   void _followRiderCameraTick() {
     final ctrl = widget.controller;
-    if (!ctrl.isFollowingRider ||
+    if (!_mapReady ||
+        !ctrl.isFollowingRider ||
         ctrl.phase != RidePhase.riding ||
-        _viewportSize.width <= 0 ||
-        _viewportSize.height <= 0 ||
         _cameraController.isAnimating) {
       return;
     }
-    final pos = _sampleActiveRiderPosition(_rideController.value);
-    if (pos == null) return;
-
-    final current = _transformController.value;
-    final currentScale = current.getMaxScaleOnAxis().clamp(0.34, 2.50);
-    final desiredMinScale = widget.isCompact ? 0.72 : 0.78;
-    final nextScale = currentScale < desiredMinScale
-        ? currentScale + (desiredMinScale - currentScale) * 0.08
-        : currentScale;
-
-    final target = _matrixCenteredAt(
-      worldPoint: pos,
-      scale: nextScale,
-      worldSize: ctrl.map.worldSize,
-    );
-
-    final blended = Matrix4Tween(begin: current, end: target).lerp(0.14);
-    _transformController.value = blended;
-  }
-
-  Matrix4 _matrixCenteredAt({
-    required Offset worldPoint,
-    required double scale,
-    required Size worldSize,
-  }) {
-    final tx = _viewportSize.width / 2 - worldPoint.dx * scale;
-    final ty = _viewportSize.height / 2 - worldPoint.dy * scale;
-    return Matrix4.identity()
-      ..translateByDouble(tx, ty, 0.0, 1.0)
-      ..scaleByDouble(scale, scale, 1.0, 1.0);
-  }
-
-  void _animateCameraTo(Matrix4 target, {required bool animate}) {
-    if (!animate) {
-      _cameraController.stop();
-      _transformController.value = target;
-      return;
-    }
-    _cameraAnimation = Matrix4Tween(
-      begin: _transformController.value.clone(),
-      end: target,
-    ).animate(
-      CurvedAnimation(parent: _cameraController, curve: Curves.easeOutCubic),
-    );
-    _cameraController.forward(from: 0.0);
-  }
-
-  void _zoomBy(double factor) {
-    if (_viewportSize.width <= 0 || _viewportSize.height <= 0) return;
-    final current = _transformController.value.clone();
-    final currentScale = current.getMaxScaleOnAxis();
-    final targetScale = (currentScale * factor).clamp(0.34, 2.50);
-    final appliedFactor = targetScale / currentScale;
-    if ((appliedFactor - 1.0).abs() < 0.01) return;
-
-    final focal = Offset(_viewportSize.width / 2, _viewportSize.height / 2);
-    final zoomMatrix = Matrix4.identity()
-      ..translateByDouble(focal.dx, focal.dy, 0.0, 1.0)
-      ..scaleByDouble(appliedFactor, appliedFactor, 1.0, 1.0)
-      ..translateByDouble(-focal.dx, -focal.dy, 0.0, 1.0);
-
-    _animateCameraTo(zoomMatrix * current, animate: true);
+    final state = _sampleRiderState(ctrl.activeResult, _rideController.value);
+    if (state == null) return;
+    final curr = _mapController.camera;
+    final blended = lerpLatLng(curr.center, state.$1, 0.14);
+    final nextZoom = curr.zoom < 13.8
+        ? curr.zoom + (13.8 - curr.zoom) * 0.06
+        : curr.zoom;
+    _mapController.move(blended, nextZoom);
   }
 
   @override
@@ -387,369 +432,666 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
     _rideController.dispose();
     _pulseController.dispose();
     _cameraController.dispose();
-    _transformController.dispose();
+    _mapController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
     final palette = context.palette;
     final ctrl = widget.controller;
 
     return Container(
       decoration: BoxDecoration(
-        color: palette.mapGround,
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: palette.isDark ? 0.28 : 0.05),
-            blurRadius: 22,
-            offset: const Offset(0, 8),
-          ),
-        ],
+        color: theme.scaffoldBackgroundColor,
+        borderRadius: widget.fullBleed
+            ? BorderRadius.zero
+            : BorderRadius.circular(22),
+        boxShadow: widget.fullBleed
+            ? const []
+            : [
+                BoxShadow(
+                  color: Colors.black.withValues(
+                    alpha: palette.isDark ? 0.30 : 0.06,
+                  ),
+                  blurRadius: 22,
+                  offset: const Offset(0, 8),
+                ),
+              ],
       ),
       clipBehavior: Clip.antiAlias,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final nextViewport = Size(constraints.maxWidth, constraints.maxHeight);
-          if (_viewportSize != nextViewport) {
-            _viewportSize = nextViewport;
-            if (!_hasInitialFocus &&
-                nextViewport.width > 0 &&
-                nextViewport.height > 0) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted && !_hasInitialFocus) {
-                  _focusOnActiveRoute(animate: false);
-                }
-              });
+      child: AnimatedBuilder(
+        animation: Listenable.merge([
+          ctrl,
+          ctrl.searchProgress,
+          ctrl.rideProgress,
+          _pulseController,
+        ]),
+        builder: (context, _) {
+          final isDark = palette.isDark;
+          final isDarkTiles = ctrl.isDarkMode;
+          final map = ctrl.map;
+          final res = ctrl.activeResult;
+          final phase = ctrl.phase;
+          final searchProg = ctrl.searchProgress.value;
+          final rideProg = ctrl.rideProgress.value;
+
+          // 1. Lapisan graf jalan hanya tampil ketika pengguna sengaja menyalakan
+          //    Mode Edit Hambatan atau menambahkan hambatan/blokade secara manual.
+          final baseRoadPolylines = <Polyline>[];
+          final blockedMarkers = <Marker>[];
+          for (final edge in map.edges) {
+            final hasObstacle = edge.traffic != RoadTraffic.lancar;
+            if (!hasObstacle && !ctrl.isEditObstaclesMode) continue;
+
+            final a = map.nodeById(edge.fromNodeId);
+            final b = map.nodeById(edge.toNodeId);
+            if (a == null || b == null) continue;
+            final pts = smoothCatmullRomPolyline(
+              edge.geometryPoints(a.position, b.position),
+              samplesPerSegment: 4,
+            );
+
+            if (edge.traffic == RoadTraffic.blocked) {
+              baseRoadPolylines.add(
+                Polyline(
+                  points: pts,
+                  strokeWidth: 4.2,
+                  strokeCap: StrokeCap.round,
+                  strokeJoin: StrokeJoin.round,
+                  color: colorScheme.error.withValues(alpha: 0.90),
+                  pattern: StrokePattern.dashed(segments: const [8, 6]),
+                ),
+              );
+              final mid = edge.midpoint(a.position, b.position);
+              blockedMarkers.add(
+                Marker(
+                  point: mid,
+                  width: 24,
+                  height: 24,
+                  child: GestureDetector(
+                    onTap: () => ctrl.handleMapTap(mid),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: colorScheme.error,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: colorScheme.surface,
+                          width: 1.6,
+                        ),
+                      ),
+                      child: const Icon(
+                        Icons.block_rounded,
+                        size: 13,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            } else if (edge.traffic == RoadTraffic.padat) {
+              baseRoadPolylines.add(
+                Polyline(
+                  points: pts,
+                  strokeWidth: 4.0,
+                  strokeCap: StrokeCap.round,
+                  strokeJoin: StrokeJoin.round,
+                  color: palette.mapCongestionHigh.withValues(alpha: 0.78),
+                ),
+              );
+            } else if (edge.traffic == RoadTraffic.sedang) {
+              baseRoadPolylines.add(
+                Polyline(
+                  points: pts,
+                  strokeWidth: 3.6,
+                  strokeCap: StrokeCap.round,
+                  strokeJoin: StrokeJoin.round,
+                  color: palette.mapCongestionMedium.withValues(alpha: 0.72),
+                ),
+              );
+            } else if (ctrl.isEditObstaclesMode) {
+              baseRoadPolylines.add(
+                Polyline(
+                  points: pts,
+                  strokeWidth: 2.6,
+                  strokeCap: StrokeCap.round,
+                  strokeJoin: StrokeJoin.round,
+                  color: colorScheme.primary.withValues(alpha: 0.34),
+                ),
+              );
             }
           }
 
-          return Stack(
-            children: [
-              // Peta Vektor Luas (2800 x 1900) yang dapat digeser bebas & di-zoom.
-              Positioned.fill(
-                child: InteractiveViewer(
-                  transformationController: _transformController,
-                  constrained: false,
-                  minScale: 0.34,
-                  maxScale: 2.50,
-                  boundaryMargin: const EdgeInsets.all(280),
-                  onInteractionStart: (_) => ctrl.setFollowingRider(false),
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.grab,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTapUp: (details) =>
-                          ctrl.handleMapTap(details.localPosition),
-                      child: AnimatedBuilder(
-                        animation: ctrl,
-                        builder: (context, _) {
-                          return SizedBox.fromSize(
-                            size: ctrl.map.worldSize,
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                RepaintBoundary(
-                                  child: CustomPaint(
-                                    size: ctrl.map.worldSize,
-                                    isComplex: true,
-                                    willChange: false,
-                                    painter: StaticRoadMapPainter(
-                                      palette: palette,
-                                      map: ctrl.map,
-                                      waypoints: ctrl.waypoints,
-                                      selectedWaypointId:
-                                          ctrl.selectedWaypoint?.id,
-                                      customWaypoint: ctrl.customWaypoint,
-                                    ),
-                                  ),
-                                ),
-                                CustomPaint(
-                                  size: ctrl.map.worldSize,
-                                  willChange: true,
-                                  painter: RoadMapPainter(
-                                    palette: palette,
-                                    map: ctrl.map,
-                                    cache: _renderCache,
-                                    riderOriginNodeId: ctrl.riderOriginNodeId,
-                                    selectedWaypoint: ctrl.selectedWaypoint,
-                                    activeResult: ctrl.activeResult,
-                                    phase: ctrl.phase,
-                                    showSearchOverlay: ctrl.showSearchOverlay,
-                                    searchProgress: ctrl.searchProgress,
-                                    rideProgress: ctrl.rideProgress,
-                                    pulseAnimation: _pulseController,
-                                    repaint: Listenable.merge([
-                                      ctrl,
-                                      ctrl.searchProgress,
-                                      ctrl.rideProgress,
-                                      _pulseController,
-                                    ]),
-                                  ),
-                                ),
-                              ],
+          // 2. Lapisan cabang eksplorasi A* melengkung halus (Open/Closed List wave).
+          final exploredPolylines = <Polyline>[];
+          final exploredCircles = <CircleMarker>[];
+          if (ctrl.showSearchOverlay && res != null && res.steps.isNotEmpty) {
+            final waveFrac = phase == RidePhase.searchingPath
+                ? (searchProg / 0.85).clamp(0.0, 1.0)
+                : 1.0;
+            final visibleSteps = (waveFrac * res.steps.length).ceil().clamp(
+              1,
+              res.steps.length,
+            );
+            final seenEdgeIds = <String>{};
+            for (int i = 0; i < visibleSteps; i++) {
+              final step = res.steps[i];
+              final isLatest =
+                  phase == RidePhase.searchingPath && i == visibleSteps - 1;
+              final node = map.nodeById(step.currentNodeId);
+              if (node != null) {
+                exploredCircles.add(
+                  CircleMarker(
+                    point: node.position,
+                    radius: isLatest ? 7.5 : 3.6,
+                    color: isLatest
+                        ? colorScheme.primary
+                        : colorScheme.secondary.withValues(alpha: 0.62),
+                    borderColor: colorScheme.surface,
+                    borderStrokeWidth: isLatest ? 2.2 : 1.0,
+                  ),
+                );
+              }
+              final edgeIds = <String>[
+                if (step.arrivedEdgeId != null) step.arrivedEdgeId!,
+                ...step.newlyOpenedEdgeIds,
+              ];
+              for (final eId in edgeIds) {
+                if (!seenEdgeIds.add(eId)) continue;
+                final edge = map.edgeById(eId);
+                if (edge == null) continue;
+                final a = map.nodeById(edge.fromNodeId);
+                final b = map.nodeById(edge.toNodeId);
+                if (a == null || b == null) continue;
+                exploredPolylines.add(
+                  Polyline(
+                    points: smoothCatmullRomPolyline(
+                      edge.geometryPoints(a.position, b.position),
+                      samplesPerSegment: 4,
+                    ),
+                    strokeWidth: isLatest ? 3.4 : 2.3,
+                    strokeCap: StrokeCap.round,
+                    strokeJoin: StrokeJoin.round,
+                    color: isLatest
+                        ? colorScheme.primary.withValues(alpha: 0.78)
+                        : colorScheme.secondary.withValues(alpha: 0.42),
+                  ),
+                );
+              }
+            }
+          }
+
+          // 3. Lapisan rute alternatif & rute optimal A* (OSRM / Catmull-Rom halus + StrokeCap.round).
+          final routePolylines = <Polyline>[];
+          if (res != null && res.found) {
+            if (res.hasAlternative) {
+              final rawAltPts = <LatLng>[];
+              for (int i = 0; i < res.alternativeEdgePath.length; i++) {
+                final edge = map.edgeById(res.alternativeEdgePath[i]);
+                if (edge == null) continue;
+                final fromId = res.alternativeNodePath[i];
+                final ef = map.nodeById(edge.fromNodeId);
+                final et = map.nodeById(edge.toNodeId);
+                if (ef == null || et == null) continue;
+                final pts = edge.geometryPoints(
+                  ef.position,
+                  et.position,
+                  reversed: edge.fromNodeId != fromId,
+                );
+                if (rawAltPts.isEmpty) {
+                  rawAltPts.addAll(pts);
+                } else {
+                  rawAltPts.addAll(pts.skip(1));
+                }
+              }
+              if (rawAltPts.length >= 2) {
+                routePolylines.add(
+                  Polyline(
+                    points: smoothCatmullRomPolyline(
+                      rawAltPts,
+                      samplesPerSegment: 4,
+                    ),
+                    strokeWidth: 4.0,
+                    strokeCap: StrokeCap.round,
+                    strokeJoin: StrokeJoin.round,
+                    color: colorScheme.secondary.withValues(alpha: 0.62),
+                    pattern: StrokePattern.dashed(segments: const [9, 6]),
+                  ),
+                );
+              }
+            }
+
+            final showOptimalRoute =
+                phase != RidePhase.searchingPath || searchProg >= 0.65;
+            if (showOptimalRoute && res.polylinePoints.length >= 2) {
+              final revealFrac = phase == RidePhase.searchingPath
+                  ? ((searchProg - 0.65) / 0.35).clamp(0.0, 1.0)
+                  : 1.0;
+              final visibleCount = math.max(
+                2,
+                (res.polylinePoints.length * revealFrac).round().clamp(
+                  2,
+                  res.polylinePoints.length,
+                ),
+              );
+              final optimalPts = res.polylinePoints
+                  .take(visibleCount)
+                  .toList(growable: false);
+
+              // Halo luar rute optimal A*
+              routePolylines.add(
+                Polyline(
+                  points: optimalPts,
+                  strokeWidth: 11.0,
+                  strokeCap: StrokeCap.round,
+                  strokeJoin: StrokeJoin.round,
+                  color: colorScheme.primary.withValues(
+                    alpha: isDark ? 0.30 : 0.22,
+                  ),
+                ),
+              );
+              // Garis inti rute optimal A* melengkung mulus
+              routePolylines.add(
+                Polyline(
+                  points: optimalPts,
+                  strokeWidth: 5.4,
+                  strokeCap: StrokeCap.round,
+                  strokeJoin: StrokeJoin.round,
+                  color: colorScheme.primary,
+                  borderStrokeWidth: 1.5,
+                  borderColor: colorScheme.surface.withValues(alpha: 0.90),
+                ),
+              );
+
+              // Garis segmen yang sudah ditempuh simulasi rider
+              if (phase == RidePhase.riding ||
+                  phase == RidePhase.paused ||
+                  phase == RidePhase.arrived) {
+                final traveled = _traveledPoints(
+                  res,
+                  phase == RidePhase.arrived ? 1.0 : rideProg,
+                );
+                if (traveled.length >= 2) {
+                  routePolylines.add(
+                    Polyline(
+                      points: traveled,
+                      strokeWidth: 5.8,
+                      strokeCap: StrokeCap.round,
+                      strokeJoin: StrokeJoin.round,
+                      color: palette.statusSuccess,
+                    ),
+                  );
+                }
+              }
+            }
+          }
+
+          // 4. Marker Start State, Goal State, Waypoint Serang, & Marker Motor Rider Versi Sebelumnya.
+          final markers = <Marker>[...blockedMarkers];
+          final originPos =
+              (res != null && res.found
+                  ? map.nodeById(res.originNodeId)?.position
+                  : null) ??
+              ctrl.riderOriginPosition;
+          final originName =
+              (res != null && res.found
+                  ? map.nodeById(res.originNodeId)?.label
+                  : null) ??
+              map.nodeById(ctrl.riderOriginNodeId)?.label ??
+              'Start State';
+
+          for (final wp in ctrl.waypoints) {
+            final isSelected = ctrl.selectedWaypoint?.id == wp.id;
+            if (isSelected) continue;
+            markers.add(
+              Marker(
+                point: wp.position,
+                width: 116,
+                height: 30,
+                alignment: Alignment.center,
+                child: GestureDetector(
+                  onTap: () => ctrl.selectWaypoint(wp),
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 3.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colorScheme.surface.withValues(alpha: 0.94),
+                        borderRadius: BorderRadius.circular(RidingRadius.pill),
+                        border: Border.all(
+                          color: colorScheme.primary.withValues(alpha: 0.35),
+                          width: 1.0,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(
+                              alpha: isDark ? 0.32 : 0.12,
                             ),
-                          );
-                        },
+                            blurRadius: 6,
+                            offset: const Offset(0, 2),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(wp.icon, size: 11.5, color: colorScheme.primary),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              wp.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w700,
+                                color: palette.textPrimary,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
                 ),
               ),
+            );
+          }
 
-              // HUD Navigasi Turn-by-Turn ala Google Maps atau Pill Interaksi (Kiri Atas)
-              Positioned(
-                top: 12 + widget.topOverlayInset,
-                left: 12,
-                right: widget.isCompact ? 196 : 268,
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: AnimatedBuilder(
-                    animation: Listenable.merge([ctrl, ctrl.rideProgress]),
-                    builder: (context, _) {
-                      final isBlocked =
-                          ctrl.activeResult != null && !ctrl.activeResult!.found;
-                      final turnInst = ctrl.currentTurnInstruction;
-                      final showTurnHud = !isBlocked &&
-                          !ctrl.isEditObstaclesMode &&
-                          turnInst != null &&
-                          (ctrl.phase == RidePhase.routeReady ||
-                              ctrl.phase == RidePhase.riding ||
-                              ctrl.phase == RidePhase.paused ||
-                              ctrl.phase == RidePhase.arrived);
+          // Marker Start State
+          markers.add(
+            Marker(
+              point: originPos,
+              width: 138,
+              height: 44,
+              alignment: Alignment.topCenter,
+              child: _StartStateMarkerBadge(
+                label: originName,
+                color: palette.statusSuccess,
+                surfaceColor: colorScheme.surface,
+              ),
+            ),
+          );
 
-                      if (showTurnHud) {
-                        return _TurnByTurnHudCard(
-                          instruction: turnInst,
-                          nextInstruction: ctrl.nextTurnInstruction,
-                          distanceKm: ctrl.distanceToNextTurnKm,
-                          isRiding: ctrl.phase == RidePhase.riding,
-                          isArrived: ctrl.phase == RidePhase.arrived,
-                          isCompact: widget.isCompact,
-                        );
+          // Marker Goal State Aktif (ring berdenyut)
+          final selectedGoal = ctrl.selectedWaypoint;
+          if (selectedGoal != null) {
+            markers.add(
+              Marker(
+                point: selectedGoal.position,
+                width: 162,
+                height: 54,
+                alignment: Alignment.topCenter,
+                child: _GoalStateMarkerBadge(
+                  name: selectedGoal.name,
+                  pulseValue: _pulseController.value,
+                  primaryColor: colorScheme.primary,
+                  onPrimaryColor: colorScheme.onPrimary,
+                  surfaceColor: colorScheme.surface,
+                ),
+              ),
+            );
+          }
+
+          // Marker Motor Top-Down Rider Versi Sebelumnya (dari riwayat Git HEAD)
+          final riderSample = _sampleRiderState(
+            res,
+            (phase == RidePhase.riding || phase == RidePhase.paused)
+                ? rideProg
+                : (phase == RidePhase.arrived ? 1.0 : 0.0),
+          );
+          final riderPos = riderSample?.$1 ?? ctrl.riderOriginPosition;
+          final riderRotationRad = riderSample?.$2 ?? (-math.pi / 6);
+
+          markers.add(
+            Marker(
+              point: riderPos,
+              width: 84,
+              height: 84,
+              alignment: Alignment.center,
+              child: IgnorePointer(
+                child: _LegacyMotorcycleRiderMarker(
+                  rotationRad: riderRotationRad,
+                  pulseValue: _pulseController.value,
+                  palette: palette,
+                  phase: phase,
+                ),
+              ),
+            ),
+          );
+
+          // Batas visual lembut wilayah Kota & Kab. Serang
+          final serangBoundaryPoly = Polygon(
+            points: const [
+              LatLng(-5.90, 105.82),
+              LatLng(-5.90, 106.45),
+              LatLng(-6.35, 106.45),
+              LatLng(-6.35, 105.82),
+            ],
+            color: Colors.transparent,
+            borderColor: colorScheme.primary.withValues(alpha: 0.25),
+            borderStrokeWidth: 1.6,
+          );
+
+          return Stack(
+            children: [
+              Positioned.fill(
+                child: FlutterMap(
+                  mapController: _mapController,
+                  options: MapOptions(
+                    initialCenter: SerangGeoBounds.center,
+                    initialZoom: SerangGeoBounds.initialZoom,
+                    minZoom: SerangGeoBounds.minZoom,
+                    maxZoom: SerangGeoBounds.maxZoom,
+                    backgroundColor: theme.scaffoldBackgroundColor,
+                    cameraConstraint: CameraConstraint.contain(
+                      bounds: _serangBounds,
+                    ),
+                    interactionOptions: const InteractionOptions(
+                      flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
+                    ),
+                    onMapReady: () {
+                      _mapReady = true;
+                      _focusOnActiveRoute(animate: false);
+                    },
+                    onTap: (_, latLng) => ctrl.handleMapTap(latLng),
+                    onPositionChanged: (_, hasGesture) {
+                      if (hasGesture) {
+                        if (_cameraController.isAnimating) {
+                          _cameraController.stop();
+                        }
+                        ctrl.setFollowingRider(false);
                       }
+                    },
+                  ),
+                  children: [
+                    TileLayer(
+                      key: ValueKey(
+                        isDarkTiles ? 'serang_dark_v2' : 'serang_osm_light',
+                      ),
+                      urlTemplate: isDarkTiles ? _darkTileUrl : _lightTileUrl,
+                      fallbackUrl: isDarkTiles ? null : _lightFallbackUrl,
+                      userAgentPackageName: _userAgentPackage,
+                      tileProvider: _tileProvider,
+                      maxNativeZoom: isDarkTiles ? 19 : 19,
+                      // Light Mode dibiarkan murni 100% tajam tanpa overlay buram/pucat;
+                      // Dark Mode hanya diberi sentuhan sapphire super tipis agar nama jalan tetap tajam.
+                      tileBuilder: isDarkTiles
+                          ? (tileCtx, tileWidget, tile) => ColorFiltered(
+                              colorFilter: ColorFilter.mode(
+                                colorScheme.surface.withValues(alpha: 0.08),
+                                BlendMode.screen,
+                              ),
+                              child: tileWidget,
+                            )
+                          : null,
+                    ),
+                    PolygonLayer(polygons: [serangBoundaryPoly]),
+                    if (baseRoadPolylines.isNotEmpty)
+                      PolylineLayer(polylines: baseRoadPolylines),
+                    if (exploredPolylines.isNotEmpty)
+                      PolylineLayer(polylines: exploredPolylines),
+                    if (routePolylines.isNotEmpty)
+                      PolylineLayer(polylines: routePolylines),
+                    if (exploredCircles.isNotEmpty)
+                      CircleLayer(circles: exploredCircles),
+                    MarkerLayer(markers: markers),
+                  ],
+                ),
+              ),
 
-                      final icon = isBlocked
-                          ? Icons.warning_amber_rounded
-                          : ctrl.isEditObstaclesMode
-                          ? Icons.construction_rounded
-                          : Icons.open_with_rounded;
-                      final accent = isBlocked
-                          ? palette.statusDanger
-                          : ctrl.isEditObstaclesMode
-                          ? palette.statusWarning
-                          : palette.brandPrimary;
-                      final label = isBlocked
-                          ? 'Jalur terputus! Ketuk ruas jalan merah untuk membuka rute.'
-                          : ctrl.isEditObstaclesMode
-                          ? 'Mode Hambatan: Ketuk garis jalan untuk ubah Macet / Tutup'
-                          : widget.isCompact
-                          ? 'Geser peta & ketuk titik tujuan'
-                          : 'Geser peta bebas · Ketuk waypoint atau persimpangan untuk rute A*';
+              // Banner HUD Turn-by-Turn & Evaluasi A* Ringkas
+              Positioned(
+                top: widget.topOverlayInset + (widget.isCompact ? 6 : 10),
+                left: 10,
+                right: widget.isCompact ? 58 : 74,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (ctrl.activeResult != null &&
+                        ctrl.activeResult!.found &&
+                        ctrl.currentTurnInstruction != null &&
+                        ctrl.phase != RidePhase.searchingPath)
+                      _TurnByTurnHudCard(
+                        controller: ctrl,
+                        isCompact: widget.isCompact,
+                      ),
+                    if (ctrl.phase == RidePhase.searchingPath &&
+                        ctrl.liveSearchStep != null)
+                      _LiveAStarSearchHud(
+                        controller: ctrl,
+                        isCompact: widget.isCompact,
+                      ),
+                    if (ctrl.isEditObstaclesMode) ...[
+                      const SizedBox(height: 6),
+                      _ObstacleModeBanner(
+                        onClose: ctrl.toggleEditObstaclesMode,
+                      ),
+                    ] else if (ctrl.isNoObstaclesMode) ...[
+                      const SizedBox(height: 6),
+                      _CleanModeBanner(onTurnOff: ctrl.toggleNoObstaclesMode),
+                    ],
+                  ],
+                ),
+              ),
 
-                      return GlassSurface(
-                        borderRadius: 12,
+              // Bilah Kontrol Vertikal Melayang di Sisi Kanan
+              Positioned(
+                top: widget.topOverlayInset + (widget.isCompact ? 46 : 10),
+                right: 10,
+                child: _FloatingRightControlRail(
+                  controller: ctrl,
+                  isCompact: widget.isCompact,
+                  onOpenExplanation: () =>
+                      showAStarExplanationModal(context, ctrl),
+                  onZoomIn: () => _zoomBy(0.9),
+                  onZoomOut: () => _zoomBy(-0.9),
+                  onRecenter: () {
+                    ctrl.recenterOnRider();
+                    _focusOnActiveRoute(animate: true);
+                  },
+                  onFitSerang: _fitWholeSerang,
+                ),
+              ),
+
+              // Tombol Pusatkan Rider saat Auto-Follow Mati
+              if (!ctrl.isFollowingRider && ctrl.phase == RidePhase.riding)
+                Positioned(
+                  bottom: widget.bottomOverlayInset + 48,
+                  right: 12,
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      onTap: () {
+                        ctrl.recenterOnRider();
+                        _focusOnActiveRoute(animate: true);
+                      },
+                      borderRadius: BorderRadius.circular(RidingRadius.pill),
+                      child: Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 7,
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colorScheme.primary,
+                          borderRadius: BorderRadius.circular(
+                            RidingRadius.pill,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: colorScheme.primary.withValues(
+                                alpha: 0.36,
+                              ),
+                              blurRadius: 12,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Container(
-                              width: 22,
-                              height: 22,
-                              decoration: BoxDecoration(
-                                color: accent.withValues(alpha: 0.14),
-                                borderRadius: BorderRadius.circular(7),
-                              ),
-                              child: Icon(icon, size: 14, color: accent),
+                            Icon(
+                              Icons.my_location_rounded,
+                              size: 15,
+                              color: colorScheme.onPrimary,
                             ),
-                            const SizedBox(width: 8),
-                            Flexible(
-                              child: Text(
-                                label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: palette.textPrimary,
-                                ),
+                            const SizedBox(width: 6),
+                            Text(
+                              'Pusatkan Rider',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: colorScheme.onPrimary,
                               ),
                             ),
                           ],
                         ),
-                      );
-                    },
+                      ),
+                    ),
                   ),
                 ),
-              ),
 
-              // Klaster Kontrol Peta Kanan Atas
+              // Legenda Peta Ringkas di Bawah Kiri
               Positioned(
-                top: 12 + widget.topOverlayInset,
-                right: 12,
-                child: AnimatedBuilder(
-                  animation: ctrl,
-                  builder: (context, _) {
-                    return GlassSurface(
-                      borderRadius: 12,
-                      padding: const EdgeInsets.all(4),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _MapIconButton(
-                            tooltip: ctrl.showSearchOverlay
-                                ? 'Sembunyikan Cabang A*'
-                                : 'Tampilkan Cabang A*',
-                            icon: Icons.alt_route_rounded,
-                            isActive: ctrl.showSearchOverlay,
-                            onPressed: ctrl.toggleSearchOverlay,
-                          ),
-                          const SizedBox(width: 2),
-                          _MapIconButton(
-                            tooltip: ctrl.isEditObstaclesMode
-                                ? 'Matikan Mode Edit Hambatan'
-                                : 'Edit Hambatan Ruas Jalan',
-                            icon: Icons.traffic_rounded,
-                            isActive: ctrl.isEditObstaclesMode,
-                            activeColor: palette.statusWarning,
-                            onPressed: ctrl.toggleEditObstaclesMode,
-                          ),
-                          const SizedBox(width: 2),
-                          _MapIconButton(
-                            tooltip: 'Perbesar Peta',
-                            icon: Icons.add_rounded,
-                            onPressed: () => _zoomBy(1.25),
-                          ),
-                          _MapIconButton(
-                            tooltip: 'Perkecil Peta',
-                            icon: Icons.remove_rounded,
-                            onPressed: () => _zoomBy(0.8),
-                          ),
-                          _MapIconButton(
-                            tooltip: 'Fokus Rute Aktif',
-                            icon: Icons.my_location_rounded,
-                            onPressed: () => _focusOnActiveRoute(animate: true),
-                          ),
-                          _MapIconButton(
-                            tooltip: 'Lihat Seluruh Kota',
-                            icon: Icons.zoom_out_map_rounded,
-                            onPressed: _fitWholeCity,
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-              ),
-
-              // Legenda Peta Kiri Bawah
-              Positioned(
-                bottom: 12,
-                left: 12,
+                left: 10,
+                bottom: widget.bottomOverlayInset + 10,
                 child: GlassSurface(
-                  borderRadius: 12,
-                  padding: EdgeInsets.symmetric(
-                    horizontal: widget.isCompact ? 8 : 11,
+                  borderRadius: 14,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
                     vertical: 6,
                   ),
                   child: Wrap(
-                    spacing: widget.isCompact ? 8 : 12,
+                    spacing: 10,
                     runSpacing: 4,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      _LegendItem(
-                        color: palette.routeRemaining,
-                        label: 'Rute A*',
-                      ),
-                      _LegendItem(
-                        color: palette.routeTraveled,
+                      _LegendDot(color: colorScheme.primary, label: 'Rute A*'),
+                      _LegendDot(
+                        color: palette.statusSuccess,
                         label: 'Ditempuh',
                       ),
-                      _LegendItem(
-                        color: palette.astarOpenEdge,
-                        label: 'Cabang Dicek',
+                      _LegendDot(
+                        color: colorScheme.secondary,
+                        label: 'Dicek',
                       ),
-                      if (!widget.isCompact) ...[
-                        _LegendItem(
-                          color: palette.mapCongestionMedium,
-                          label: 'Sedang',
+                      Text(
+                        'Kota & Kab. Serang',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: palette.textMuted,
                         ),
-                        _LegendItem(
-                          color: palette.mapCongestionHigh,
-                          label: 'Macet / Tutup',
-                        ),
-                      ],
+                      ),
                     ],
                   ),
                 ),
               ),
-
-              // Tombol melayang Pusatkan Rider saat pengguna menggeser peta manual ketika riding
-              Positioned(
-                bottom: 52,
-                left: 12,
-                child: AnimatedBuilder(
-                  animation: ctrl,
-                  builder: (context, _) {
-                    final showRecenter =
-                        ctrl.phase == RidePhase.riding && !ctrl.isFollowingRider;
-                    return AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 220),
-                      transitionBuilder: (child, anim) => FadeTransition(
-                        opacity: anim,
-                        child: ScaleTransition(
-                          scale: Tween(begin: 0.9, end: 1.0).animate(anim),
-                          child: child,
-                        ),
-                      ),
-                      child: showRecenter
-                          ? GlowActionButton(
-                              key: const ValueKey('recenter-rider-btn'),
-                              label: 'Pusatkan Rider',
-                              icon: Icons.gps_fixed_rounded,
-                              backgroundColor: palette.brandPrimary,
-                              foregroundColor: Colors.white,
-                              glowColor: palette.brandPrimary,
-                              borderRadius: const BorderRadius.all(
-                                Radius.circular(999),
-                              ),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 8,
-                              ),
-                              iconSize: 15,
-                              onPressed: ctrl.recenterOnRider,
-                            )
-                          : const SizedBox.shrink(),
-                    );
-                  },
-                ),
-              ),
-
-              // Kartu Ringkasan Rute Melayang (Desktop & Tablet)
-              if (!widget.isCompact)
-                Positioned(
-                  bottom: 12,
-                  right: 12,
-                  child: AnimatedBuilder(
-                    animation: ctrl,
-                    builder: (context, _) {
-                      final res = ctrl.activeResult;
-                      final wp = ctrl.selectedWaypoint;
-                      if (res == null || wp == null || !res.found) {
-                        return const SizedBox.shrink();
-                      }
-                      return _FloatingRouteAgentCard(
-                        controller: ctrl,
-                        waypoint: wp,
-                      );
-                    },
-                  ),
-                ),
             ],
           );
         },
@@ -758,135 +1100,510 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
   }
 }
 
+/// Marker motor top-down versi asli ridingTime (diambil dari `_paintRider` sebelum migrasi
+/// ke `flutter_map`): ban depan/belakang, bodi aerodinamis, stang krom, jaket rider,
+/// helm putih + visor gelap, lampu depan dengan sorotan beam, bayangan, serta ring pulsa.
+class _LegacyMotorcycleRiderMarker extends StatelessWidget {
+  const _LegacyMotorcycleRiderMarker({
+    required this.rotationRad,
+    required this.pulseValue,
+    required this.palette,
+    required this.phase,
+  });
+
+  final double rotationRad;
+  final double pulseValue;
+  final RidingPalette palette;
+  final RidePhase phase;
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      size: const Size(84, 84),
+      painter: _LegacyMotorcyclePainter(
+        rotationRad: rotationRad,
+        pulseValue: pulseValue,
+        palette: palette,
+        phase: phase,
+      ),
+    );
+  }
+}
+
+class _LegacyMotorcyclePainter extends CustomPainter {
+  const _LegacyMotorcyclePainter({
+    required this.rotationRad,
+    required this.pulseValue,
+    required this.palette,
+    required this.phase,
+  });
+
+  final double rotationRad;
+  final double pulseValue;
+  final RidingPalette palette;
+  final RidePhase phase;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+
+    // Ring pulsa halus saat rider berjalan atau rute siap
+    if (phase == RidePhase.riding || phase == RidePhase.routeReady) {
+      final ringColor = phase == RidePhase.riding
+          ? palette.statusSuccess
+          : palette.brandPrimary;
+      canvas.drawCircle(
+        center,
+        15.0 + pulseValue * 18.0,
+        Paint()..color = ringColor.withValues(alpha: (1.0 - pulseValue) * 0.34),
+      );
+    }
+
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(rotationRad);
+    canvas.scale(1.18, 1.18);
+
+    // Sorotan lampu depan saat melaju atau mode malam
+    if (phase == RidePhase.riding || palette.isDark) {
+      final beamPath = ui.Path()
+        ..moveTo(10, 0)
+        ..lineTo(34, -12)
+        ..lineTo(34, 12)
+        ..close();
+      canvas.drawPath(
+        beamPath,
+        Paint()
+          ..shader = ui.Gradient.linear(
+            const Offset(10, 0),
+            const Offset(34, 0),
+            [
+              const Color(0xFFFDE047).withValues(alpha: 0.45),
+              const Color(0xFFFDE047).withValues(alpha: 0.0),
+            ],
+          ),
+      );
+    }
+
+    // Bayangan oval di bawah motor
+    canvas.drawOval(
+      Rect.fromCenter(center: const Offset(0, 3), width: 26, height: 14),
+      Paint()..color = Colors.black.withValues(alpha: 0.28),
+    );
+
+    // Ban belakang & depan
+    final tirePaint = Paint()..color = const Color(0xFF0F172A);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(-12.5, -2.5, 6, 5),
+        const Radius.circular(2),
+      ),
+      tirePaint,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(6.5, -2.5, 6, 5),
+        const Radius.circular(2),
+      ),
+      tirePaint,
+    );
+
+    // Bodi motor dengan garis tepi putih tajam
+    final bodyPath = ui.Path()
+      ..moveTo(-10.5, -4.8)
+      ..lineTo(4.5, -5.2)
+      ..quadraticBezierTo(11.5, 0, 4.5, 5.2)
+      ..lineTo(-10.5, 4.8)
+      ..quadraticBezierTo(-13, 0, -10.5, -4.8)
+      ..close();
+    canvas.drawPath(bodyPath, Paint()..color = const Color(0xFF1E293B));
+    canvas.drawPath(
+      bodyPath,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.25,
+    );
+
+    // Stang kemudi krom
+    canvas.drawLine(
+      const Offset(4.8, -7.8),
+      const Offset(4.8, 7.8),
+      Paint()
+        ..color = const Color(0xFFE2E8F0)
+        ..strokeWidth = 2.3
+        ..strokeCap = StrokeCap.round,
+    );
+
+    // Bahu & jaket pengendara
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(-6, -5.6, 7.5, 11.2),
+        const Radius.circular(3.5),
+      ),
+      Paint()..color = palette.brandPrimary,
+    );
+
+    // Helm putih + visor gelap menghadap arah laju
+    canvas.drawCircle(
+      const Offset(-0.4, 0),
+      4.5,
+      Paint()..color = Colors.white,
+    );
+    canvas.drawArc(
+      Rect.fromCircle(center: const Offset(0.0, 0), radius: 3.5),
+      -0.85,
+      1.7,
+      true,
+      Paint()..color = const Color(0xFF0F172A),
+    );
+
+    // Titik lampu depan kuning terang
+    canvas.drawCircle(
+      const Offset(9.5, 0),
+      1.7,
+      Paint()..color = const Color(0xFFFEF08A),
+    );
+
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _LegacyMotorcyclePainter oldDelegate) {
+    return oldDelegate.rotationRad != rotationRad ||
+        oldDelegate.pulseValue != pulseValue ||
+        oldDelegate.palette != palette ||
+        oldDelegate.phase != phase;
+  }
+}
+
+class _StartStateMarkerBadge extends StatelessWidget {
+  const _StartStateMarkerBadge({
+    required this.label,
+    required this.color,
+    required this.surfaceColor,
+  });
+
+  final String label;
+  final Color color;
+  final Color surfaceColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+          decoration: BoxDecoration(
+            color: color,
+            borderRadius: BorderRadius.circular(RidingRadius.pill),
+            boxShadow: [
+              BoxShadow(
+                color: color.withValues(alpha: 0.35),
+                blurRadius: 8,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Text(
+            'Start · $label',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 9.5,
+              fontWeight: FontWeight.w800,
+              color: Colors.white,
+            ),
+          ),
+        ),
+        const SizedBox(height: 3),
+        Container(
+          width: 12,
+          height: 12,
+          decoration: BoxDecoration(
+            color: color,
+            shape: BoxShape.circle,
+            border: Border.all(color: surfaceColor, width: 2.2),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _GoalStateMarkerBadge extends StatelessWidget {
+  const _GoalStateMarkerBadge({
+    required this.name,
+    required this.pulseValue,
+    required this.primaryColor,
+    required this.onPrimaryColor,
+    required this.surfaceColor,
+  });
+
+  final String name;
+  final double pulseValue;
+  final Color primaryColor;
+  final Color onPrimaryColor;
+  final Color surfaceColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final pulseRadius = 8.0 + pulseValue * 10.0;
+    final pulseAlpha = (1.0 - pulseValue) * 0.42;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(
+            color: primaryColor,
+            borderRadius: BorderRadius.circular(RidingRadius.pill),
+            border: Border.all(color: surfaceColor, width: 1.4),
+            boxShadow: [
+              BoxShadow(
+                color: primaryColor.withValues(alpha: 0.38),
+                blurRadius: 10,
+                offset: const Offset(0, 3),
+              ),
+            ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.flag_rounded, size: 11, color: onPrimaryColor),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  'Goal: $name',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 9.8,
+                    fontWeight: FontWeight.w800,
+                    color: onPrimaryColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 2),
+        SizedBox(
+          width: 24,
+          height: 24,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Container(
+                width: pulseRadius * 1.4,
+                height: pulseRadius * 1.4,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: primaryColor.withValues(alpha: pulseAlpha),
+                ),
+              ),
+              Container(
+                width: 13,
+                height: 13,
+                decoration: BoxDecoration(
+                  color: primaryColor,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: surfaceColor, width: 2.4),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _TurnByTurnHudCard extends StatelessWidget {
   const _TurnByTurnHudCard({
-    required this.instruction,
-    required this.nextInstruction,
-    required this.distanceKm,
-    required this.isRiding,
-    required this.isArrived,
+    required this.controller,
     required this.isCompact,
   });
 
-  final TurnInstruction instruction;
-  final TurnInstruction? nextInstruction;
-  final double distanceKm;
-  final bool isRiding;
-  final bool isArrived;
+  final NavigationController controller;
   final bool isCompact;
 
-  IconData _iconForDirection(TurnDirection dir) {
-    switch (dir) {
-      case TurnDirection.straight:
-        return Icons.straight_rounded;
-      case TurnDirection.slightRight:
-        return Icons.turn_slight_right_rounded;
-      case TurnDirection.right:
-        return Icons.turn_right_rounded;
-      case TurnDirection.slightLeft:
-        return Icons.turn_slight_left_rounded;
-      case TurnDirection.left:
-        return Icons.turn_left_rounded;
-      case TurnDirection.arrive:
-        return Icons.flag_circle_rounded;
-    }
+  IconData _turnIcon(TurnDirection dir) {
+    return switch (dir) {
+      TurnDirection.straight => Icons.straight_rounded,
+      TurnDirection.slightRight => Icons.turn_slight_right_rounded,
+      TurnDirection.right => Icons.turn_right_rounded,
+      TurnDirection.slightLeft => Icons.turn_slight_left_rounded,
+      TurnDirection.left => Icons.turn_left_rounded,
+      TurnDirection.arrive => Icons.flag_rounded,
+    };
   }
 
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
-    final hudColor = isArrived
-        ? palette.statusSuccess
-        : isRiding
-        ? const Color(0xFF0F766E)
-        : (palette.isDark ? const Color(0xFF1E293B) : const Color(0xFF0F172A));
+    final inst = controller.currentTurnInstruction!;
+    final isArrived = controller.phase == RidePhase.arrived;
+    final distKm = controller.distanceToNextTurnKm;
+    final distLabel = isArrived
+        ? 'Tiba'
+        : distKm < 1.0
+        ? '${(distKm * 1000).round()} m'
+        : '${distKm.toStringAsFixed(1)} km';
 
-    final distLabel = distanceKm < 1.0
-        ? '${math.max(20, (distanceKm * 1000).round())} m'
-        : '${distanceKm.toStringAsFixed(1)} km';
-
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 240),
-      curve: Curves.easeOutCubic,
-      padding: EdgeInsets.symmetric(
-        horizontal: isCompact ? 10 : 12,
-        vertical: isCompact ? 8 : 9,
-      ),
-      decoration: BoxDecoration(
-        color: hudColor.withValues(alpha: 0.94),
-        borderRadius: BorderRadius.circular(14),
-        boxShadow: [
-          BoxShadow(
-            color: hudColor.withValues(alpha: 0.34),
-            blurRadius: 18,
-            offset: const Offset(0, 6),
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: isCompact ? 268 : 340),
+      child: Container(
+        padding: EdgeInsets.symmetric(
+          horizontal: isCompact ? 9 : 11,
+          vertical: isCompact ? 6 : 8,
+        ),
+        decoration: BoxDecoration(
+          color: isArrived ? palette.statusSuccess : palette.etaCardBg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.14),
           ),
-        ],
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.20),
+              blurRadius: 12,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: isCompact ? 24 : 28,
+              height: isCompact ? 24 : 28,
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Icon(
+                _turnIcon(inst.direction),
+                size: isCompact ? 14 : 16,
+                color: Colors.white,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                isArrived
+                    ? 'Tiba di Goal State: ${controller.selectedWaypoint?.name ?? ""}'
+                    : '$distLabel · ${inst.instructionTitle}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: isCompact ? 10.6 : 11.6,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LiveAStarSearchHud extends StatelessWidget {
+  const _LiveAStarSearchHud({
+    required this.controller,
+    required this.isCompact,
+  });
+
+  final NavigationController controller;
+  final bool isCompact;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final step = controller.liveSearchStep!;
+    final stepNum = controller.liveSearchStepNumber;
+    final total = controller.activeResult?.steps.length ?? stepNum;
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: isCompact ? 268 : 360),
+      child: Container(
+        padding: EdgeInsets.symmetric(
+          horizontal: isCompact ? 9 : 12,
+          vertical: isCompact ? 6 : 8,
+        ),
+        decoration: BoxDecoration(
+          color: palette.etaCardBg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: palette.iceBlue.withValues(alpha: 0.32),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.hub_rounded, size: 15, color: palette.iceBlue),
+            const SizedBox(width: 7),
+            Flexible(
+              child: Text(
+                'A* ($stepNum/$total) ${step.nodeLabel ?? step.currentNodeId} · f=${step.fScore.toStringAsFixed(2)} km',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: isCompact ? 10.4 : 11.4,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ObstacleModeBanner extends StatelessWidget {
+  const _ObstacleModeBanner({required this.onClose});
+
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: colorScheme.error,
+        borderRadius: BorderRadius.circular(10),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            width: isCompact ? 30 : 34,
-            height: isCompact ? 30 : 34,
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.18),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Icon(
-              _iconForDirection(instruction.direction),
-              size: isCompact ? 18 : 20,
-              color: Colors.white,
+          const Icon(Icons.traffic_rounded, size: 14, color: Colors.white),
+          const SizedBox(width: 6),
+          const Flexible(
+            child: Text(
+              'Ketuk ruas jalan untuk tambah/ubah hambatan',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                color: Colors.white,
+              ),
             ),
           ),
-          const SizedBox(width: 9),
-          Flexible(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (!isArrived) ...[
-                      Text(
-                        distLabel,
-                        style: const TextStyle(
-                          color: Color(0xFFA7F3D0),
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                    ],
-                    Flexible(
-                      child: Text(
-                        instruction.instructionTitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 12.2,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                if (!isCompact && nextInstruction != null && !isArrived) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    'Berikutnya: ${nextInstruction!.instructionTitle}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.74),
-                      fontSize: 10.2,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ],
+          const SizedBox(width: 6),
+          GestureDetector(
+            onTap: onClose,
+            child: const Icon(
+              Icons.close_rounded,
+              size: 14,
+              color: Colors.white,
             ),
           ),
         ],
@@ -895,65 +1612,188 @@ class _TurnByTurnHudCard extends StatelessWidget {
   }
 }
 
-class _MapIconButton extends StatefulWidget {
-  const _MapIconButton({
+class _CleanModeBanner extends StatelessWidget {
+  const _CleanModeBanner({required this.onTurnOff});
+
+  final VoidCallback onTurnOff;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: palette.statusSuccess,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.verified_rounded, size: 14, color: Colors.white),
+          const SizedBox(width: 6),
+          const Flexible(
+            child: Text(
+              'Mode Bersih: Semua hambatan jalan mati',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: FontWeight.w700,
+                color: Colors.white,
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          GestureDetector(
+            onTap: onTurnOff,
+            child: const Icon(
+              Icons.close_rounded,
+              size: 14,
+              color: Colors.white,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FloatingRightControlRail extends StatelessWidget {
+  const _FloatingRightControlRail({
+    required this.controller,
+    required this.isCompact,
+    required this.onOpenExplanation,
+    required this.onZoomIn,
+    required this.onZoomOut,
+    required this.onRecenter,
+    required this.onFitSerang,
+  });
+
+  final NavigationController controller;
+  final bool isCompact;
+  final VoidCallback onOpenExplanation;
+  final VoidCallback onZoomIn;
+  final VoidCallback onZoomOut;
+  final VoidCallback onRecenter;
+  final VoidCallback onFitSerang;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final palette = context.palette;
+
+    return GlassSurface(
+      borderRadius: 16,
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _RailIconButton(
+            tooltip: 'Penjelasan Algoritma A* & Goal State',
+            icon: Icons.menu_book_rounded,
+            active: true,
+            activeColor: colorScheme.primary,
+            onTap: onOpenExplanation,
+          ),
+          _RailIconButton(
+            tooltip: controller.isNoObstaclesMode
+                ? 'Hambatan Mati (Bersih)'
+                : 'Bersihkan Semua Hambatan Jalan',
+            icon: Icons.verified_rounded,
+            active: controller.isNoObstaclesMode,
+            activeColor: palette.statusSuccess,
+            onTap: controller.toggleNoObstaclesMode,
+          ),
+          _RailIconButton(
+            tooltip: 'Mode Tambah/Edit Hambatan Jalan',
+            icon: Icons.traffic_rounded,
+            active: controller.isEditObstaclesMode,
+            activeColor: colorScheme.error,
+            onTap: controller.toggleEditObstaclesMode,
+          ),
+          _RailIconButton(
+            tooltip: 'Tampilkan/Sembunyikan Cabang Evaluasi A*',
+            icon: Icons.alt_route_rounded,
+            active: controller.showSearchOverlay,
+            activeColor: colorScheme.primary,
+            onTap: controller.toggleSearchOverlay,
+          ),
+          _RailIconButton(
+            tooltip: 'Panel Rumus A*',
+            icon: Icons.functions_rounded,
+            active: controller.showFormulaPanel,
+            activeColor: colorScheme.primary,
+            onTap: controller.toggleFormulaPanel,
+          ),
+          Divider(
+            height: 8,
+            thickness: 1,
+            color: palette.cardBorder.withValues(alpha: 0.7),
+          ),
+          _RailIconButton(
+            tooltip: 'Perbesar Peta',
+            icon: Icons.add_rounded,
+            onTap: onZoomIn,
+          ),
+          _RailIconButton(
+            tooltip: 'Perkecil Peta',
+            icon: Icons.remove_rounded,
+            onTap: onZoomOut,
+          ),
+          _RailIconButton(
+            tooltip: 'Fokus ke Rute Aktif',
+            icon: Icons.gps_fixed_rounded,
+            onTap: onRecenter,
+          ),
+          _RailIconButton(
+            tooltip: 'Lihat Wilayah Serang',
+            icon: Icons.fit_screen_rounded,
+            onTap: onFitSerang,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RailIconButton extends StatelessWidget {
+  const _RailIconButton({
     required this.tooltip,
     required this.icon,
-    required this.onPressed,
-    this.isActive = false,
+    required this.onTap,
+    this.active = false,
     this.activeColor,
   });
 
   final String tooltip;
   final IconData icon;
-  final VoidCallback onPressed;
-  final bool isActive;
+  final VoidCallback onTap;
+  final bool active;
   final Color? activeColor;
-
-  @override
-  State<_MapIconButton> createState() => _MapIconButtonState();
-}
-
-class _MapIconButtonState extends State<_MapIconButton> {
-  bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
-    final tint = widget.isActive
-        ? (widget.activeColor ?? palette.brandPrimary)
-        : (_hovered ? palette.brandPrimary : palette.textSecondary);
+    final color = active
+        ? (activeColor ?? Theme.of(context).colorScheme.primary)
+        : palette.textSecondary;
 
     return Tooltip(
-      message: widget.tooltip,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
         child: InkWell(
-          onTap: widget.onPressed,
-          borderRadius: BorderRadius.circular(8),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
-            width: 30,
-            height: 30,
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(10),
+          child: Container(
+            width: 34,
+            height: 34,
+            margin: const EdgeInsets.symmetric(vertical: 1.5),
             decoration: BoxDecoration(
-              color: widget.isActive
-                  ? tint.withValues(alpha: 0.16)
-                  : (_hovered
-                        ? palette.brandPrimary.withValues(alpha: 0.10)
-                        : Colors.transparent),
-              borderRadius: BorderRadius.circular(8),
-              boxShadow: _hovered
-                  ? [
-                      BoxShadow(
-                        color: tint.withValues(alpha: 0.28),
-                        blurRadius: 10,
-                      ),
-                    ]
-                  : const [],
+              color: active ? color.withValues(alpha: 0.16) : Colors.transparent,
+              borderRadius: BorderRadius.circular(10),
             ),
-            child: Icon(widget.icon, size: 17, color: tint),
+            child: Icon(icon, size: 17, color: color),
           ),
         ),
       ),
@@ -961,8 +1801,8 @@ class _MapIconButtonState extends State<_MapIconButton> {
   }
 }
 
-class _LegendItem extends StatelessWidget {
-  const _LegendItem({required this.color, required this.label});
+class _LegendDot extends StatelessWidget {
+  const _LegendDot({required this.color, required this.label});
 
   final Color color;
   final String label;
@@ -974,135 +1814,23 @@ class _LegendItem extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         Container(
-          width: 12,
-          height: 4,
+          width: 10,
+          height: 3.5,
           decoration: BoxDecoration(
             color: color,
-            borderRadius: BorderRadius.circular(3),
+            borderRadius: BorderRadius.circular(99),
           ),
         ),
-        const SizedBox(width: 5),
+        const SizedBox(width: 4),
         Text(
           label,
           style: TextStyle(
-            fontSize: 10.5,
-            fontWeight: FontWeight.w600,
+            fontSize: 10,
+            fontWeight: FontWeight.w700,
             color: palette.textSecondary,
           ),
         ),
       ],
-    );
-  }
-}
-
-class _FloatingRouteAgentCard extends StatelessWidget {
-  const _FloatingRouteAgentCard({
-    required this.controller,
-    required this.waypoint,
-  });
-
-  final NavigationController controller;
-  final Waypoint waypoint;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = context.palette;
-    final res = controller.activeResult!;
-    final directKm = controller.straightLineDistanceKm(waypoint);
-    final etaMinutes = math.max(1, res.metrics.estimatedMinutes.round());
-
-    return GlassSurface(
-      borderRadius: 14,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      child: SizedBox(
-        width: 230,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(
-                  Icons.auto_awesome_rounded,
-                  size: 13,
-                  color: palette.brandPrimary,
-                ),
-                const SizedBox(width: 5),
-                Expanded(
-                  child: Text(
-                    'MESIN A* · JALUR GARIS',
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.4,
-                      color: palette.brandPrimary,
-                    ),
-                  ),
-                ),
-                Text(
-                  '~$etaMinutes mnt',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: palette.textPrimary,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              waypoint.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                color: palette.textPrimary,
-              ),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              'Jalur ${res.metrics.totalDistanceKm.toStringAsFixed(2)} km · Garis lurus ${directKm.toStringAsFixed(2)} km',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11,
-                color: palette.textSecondary,
-              ),
-            ),
-            if (res.hasAlternative &&
-                res.alternativeEstimatedMinutes != null &&
-                res.alternativeDistanceKm != null) ...[
-              const SizedBox(height: 5),
-              Row(
-                children: [
-                  Container(
-                    width: 8,
-                    height: 3,
-                    decoration: BoxDecoration(
-                      color: palette.routeAlternative,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      'Alternatif +${math.max(1, (res.alternativeEstimatedMinutes! - res.metrics.estimatedMinutes).round())} mnt (${res.alternativeDistanceKm!.toStringAsFixed(1)} km)',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 10.2,
-                        fontWeight: FontWeight.w600,
-                        color: palette.textMuted,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ],
-        ),
-      ),
     );
   }
 }

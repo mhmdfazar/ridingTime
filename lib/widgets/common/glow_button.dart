@@ -1,8 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-/// Tombol aksi interaktif dengan efek glow neon halus saat pointer hover,
-/// respons tekan (scale-down), serta animasi pendaran yang dioptimalkan
-/// untuk web dan desktop tanpa menghilangkan nuansa sentuh mobile.
+/// Tombol aksi interaktif dengan respons hover, tekan, dan fokus keyboard.
 class GlowActionButton extends StatefulWidget {
   const GlowActionButton({
     super.key,
@@ -13,12 +11,13 @@ class GlowActionButton extends StatefulWidget {
     this.foregroundColor,
     this.glowColor,
     this.borderColor,
-    this.borderRadius = const BorderRadius.all(Radius.circular(14)),
+    this.borderRadius = const BorderRadius.all(Radius.circular(12)),
     this.padding = const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
     this.textStyle,
     this.iconSize = 18,
     this.expandWidth = false,
     this.elevationGlow = 1.0,
+    this.enableGlow = true,
   });
 
   final String label;
@@ -34,6 +33,7 @@ class GlowActionButton extends StatefulWidget {
   final double iconSize;
   final bool expandWidth;
   final double elevationGlow;
+  final bool enableGlow;
 
   @override
   State<GlowActionButton> createState() => _GlowActionButtonState();
@@ -42,56 +42,61 @@ class GlowActionButton extends StatefulWidget {
 class _GlowActionButtonState extends State<GlowActionButton> {
   bool _isHovered = false;
   bool _isPressed = false;
+  bool _isFocused = false;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final enabled = widget.onPressed != null;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final baseBg = widget.backgroundColor ?? theme.colorScheme.primary;
     final fg = widget.foregroundColor ?? theme.colorScheme.onPrimary;
     final glow = widget.glowColor ?? baseBg;
 
-    final double scale = !enabled
+    final double scale = (!enabled || reduceMotion)
         ? 1.0
         : _isPressed
             ? 0.97
-            : (_isHovered ? 1.02 : 1.0);
+            : (_isHovered ? 1.015 : 1.0);
 
     final Color resolvedBg = !enabled
         ? baseBg.withValues(alpha: 0.45)
         : _isHovered
-            ? Color.lerp(baseBg, Colors.white, 0.08) ?? baseBg
+            ? Color.lerp(baseBg, fg, 0.08) ?? baseBg
             : baseBg;
 
     final List<BoxShadow> shadows = !enabled
         ? const <BoxShadow>[]
-        : _isHovered
+        : !widget.enableGlow
             ? <BoxShadow>[
                 BoxShadow(
-                  color: glow.withValues(alpha: 0.48 * widget.elevationGlow),
-                  blurRadius: 22,
-                  spreadRadius: 1,
-                  offset: const Offset(0, 6),
-                ),
-                BoxShadow(
-                  color: glow.withValues(alpha: 0.24 * widget.elevationGlow),
-                  blurRadius: 36,
-                  spreadRadius: 3,
-                  offset: const Offset(0, 2),
-                ),
-              ]
-            : <BoxShadow>[
-                BoxShadow(
-                  color: glow.withValues(alpha: 0.24 * widget.elevationGlow),
-                  blurRadius: 12,
+                  color: Colors.black.withValues(alpha: _isHovered ? 0.14 : 0.07),
+                  blurRadius: _isHovered ? 16 : 10,
                   offset: const Offset(0, 4),
                 ),
-              ];
+              ]
+            : _isHovered
+                ? <BoxShadow>[
+                    BoxShadow(
+                      color: glow.withValues(alpha: 0.34 * widget.elevationGlow),
+                      blurRadius: 18,
+                      offset: const Offset(0, 6),
+                    ),
+                  ]
+                : <BoxShadow>[
+                    BoxShadow(
+                      color: glow.withValues(alpha: 0.20 * widget.elevationGlow),
+                      blurRadius: 12,
+                      offset: const Offset(0, 4),
+                    ),
+                  ];
 
-    final Color? resolvedBorder = widget.borderColor ??
-        (_isHovered && enabled
-            ? Colors.white.withValues(alpha: 0.36)
-            : null);
+    final Color? resolvedBorder = _isFocused && enabled
+        ? theme.colorScheme.primary
+        : (widget.borderColor ??
+              (_isHovered && enabled
+                  ? fg.withValues(alpha: 0.28)
+                  : null));
 
     final Widget content = Row(
       mainAxisSize: widget.expandWidth ? MainAxisSize.max : MainAxisSize.min,
@@ -109,7 +114,7 @@ class _GlowActionButtonState extends State<GlowActionButton> {
             style: (widget.textStyle ??
                     theme.textTheme.labelLarge?.copyWith(
                       fontWeight: FontWeight.w700,
-                      letterSpacing: 0.1,
+                      letterSpacing: 0.05,
                     ))
                 ?.copyWith(color: fg),
           ),
@@ -117,23 +122,26 @@ class _GlowActionButtonState extends State<GlowActionButton> {
       ],
     );
 
-    return MouseRegion(
-      cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
-      onEnter: (_) => setState(() => _isHovered = true),
-      onExit: (_) => setState(() {
-        _isHovered = false;
-        _isPressed = false;
-      }),
-      child: GestureDetector(
-        onTapDown: enabled ? (_) => setState(() => _isPressed = true) : null,
-        onTapUp: enabled ? (_) => setState(() => _isPressed = false) : null,
-        onTapCancel: enabled ? () => setState(() => _isPressed = false) : null,
+    final animDuration =
+        reduceMotion ? Duration.zero : const Duration(milliseconds: 170);
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 44, minWidth: 44),
+      child: MouseRegion(
+        cursor: enabled
+            ? SystemMouseCursors.click
+            : SystemMouseCursors.forbidden,
+        onEnter: (_) => setState(() => _isHovered = true),
+        onExit: (_) => setState(() {
+          _isHovered = false;
+          _isPressed = false;
+        }),
         child: AnimatedScale(
           scale: scale,
-          duration: const Duration(milliseconds: 160),
+          duration: animDuration,
           curve: Curves.easeOutCubic,
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 210),
+            duration: animDuration,
             curve: Curves.easeOutCubic,
             decoration: BoxDecoration(
               color: resolvedBg,
@@ -141,7 +149,7 @@ class _GlowActionButtonState extends State<GlowActionButton> {
               border: resolvedBorder != null
                   ? Border.all(
                       color: resolvedBorder,
-                      width: _isHovered && enabled ? 1.3 : 1.0,
+                      width: _isFocused ? 2.2 : 1.1,
                     )
                   : null,
               boxShadow: shadows,
@@ -151,9 +159,13 @@ class _GlowActionButtonState extends State<GlowActionButton> {
               borderRadius: widget.borderRadius,
               child: InkWell(
                 onTap: widget.onPressed,
+                onFocusChange: (focused) => setState(() => _isFocused = focused),
+                onHighlightChanged: (pressed) {
+                  if (enabled) setState(() => _isPressed = pressed);
+                },
                 borderRadius: widget.borderRadius,
-                splashColor: Colors.white.withValues(alpha: 0.18),
-                highlightColor: Colors.white.withValues(alpha: 0.08),
+                splashColor: fg.withValues(alpha: 0.14),
+                highlightColor: fg.withValues(alpha: 0.08),
                 child: Padding(
                   padding: widget.padding,
                   child: content,
@@ -167,7 +179,7 @@ class _GlowActionButtonState extends State<GlowActionButton> {
   }
 }
 
-/// Pembungkus kartu/chip interaktif dengan animasi elevasi hover dan pendaran glow.
+/// Pembungkus kartu/chip interaktif dengan elevasi terkendali & indikator fokus keyboard.
 class HoverGlowContainer extends StatefulWidget {
   const HoverGlowContainer({
     super.key,
@@ -176,12 +188,14 @@ class HoverGlowContainer extends StatefulWidget {
     this.backgroundColor,
     this.borderColor,
     this.hoverBorderColor,
-    this.borderRadius = const BorderRadius.all(Radius.circular(18)),
+    this.borderRadius = const BorderRadius.all(Radius.circular(16)),
     this.padding,
     this.onTap,
     this.baseShadows,
-    this.hoverScale = 1.015,
-    this.hoverGlowOpacity = 0.28,
+    this.hoverScale = 1.01,
+    this.hoverGlowOpacity = 0.20,
+    this.enableGlow = false,
+    this.semanticLabel,
   });
 
   final Widget child;
@@ -195,6 +209,8 @@ class HoverGlowContainer extends StatefulWidget {
   final List<BoxShadow>? baseShadows;
   final double hoverScale;
   final double hoverGlowOpacity;
+  final bool enableGlow;
+  final String? semanticLabel;
 
   @override
   State<HoverGlowContainer> createState() => _HoverGlowContainerState();
@@ -203,11 +219,14 @@ class HoverGlowContainer extends StatefulWidget {
 class _HoverGlowContainerState extends State<HoverGlowContainer> {
   bool _hovered = false;
   bool _pressed = false;
+  bool _focused = false;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final interactive = widget.onTap != null;
-    final double scale = !interactive
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final double scale = (!interactive || reduceMotion)
         ? 1.0
         : _pressed
             ? 0.985
@@ -216,71 +235,85 @@ class _HoverGlowContainerState extends State<HoverGlowContainer> {
     final shadows = _hovered && interactive
         ? <BoxShadow>[
             BoxShadow(
-              color: widget.glowColor.withValues(alpha: widget.hoverGlowOpacity),
-              blurRadius: 20,
-              spreadRadius: 1,
+              color: widget.enableGlow
+                  ? widget.glowColor.withValues(alpha: widget.hoverGlowOpacity)
+                  : Colors.black.withValues(alpha: 0.09),
+              blurRadius: 18,
               offset: const Offset(0, 6),
             ),
             ...?widget.baseShadows,
           ]
         : (widget.baseShadows ?? const <BoxShadow>[]);
 
-    final Color? resolvedBorder = _hovered && interactive
-        ? (widget.hoverBorderColor ??
-            widget.glowColor.withValues(alpha: 0.35))
-        : widget.borderColor;
+    final Color? resolvedBorder = _focused && interactive
+        ? theme.colorScheme.primary
+        : (_hovered && interactive
+              ? (widget.hoverBorderColor ??
+                    theme.colorScheme.onSurface.withValues(alpha: 0.14))
+              : widget.borderColor);
 
-    return MouseRegion(
+    final animDuration =
+        reduceMotion ? Duration.zero : const Duration(milliseconds: 170);
+
+    Widget result = MouseRegion(
       cursor: interactive ? SystemMouseCursors.click : SystemMouseCursors.basic,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() {
         _hovered = false;
         _pressed = false;
       }),
-      child: GestureDetector(
-        onTapDown: interactive ? (_) => setState(() => _pressed = true) : null,
-        onTapUp: interactive ? (_) => setState(() => _pressed = false) : null,
-        onTapCancel:
-            interactive ? () => setState(() => _pressed = false) : null,
-        child: AnimatedScale(
-          scale: scale,
-          duration: const Duration(milliseconds: 170),
+      child: AnimatedScale(
+        scale: scale,
+        duration: animDuration,
+        curve: Curves.easeOutCubic,
+        child: AnimatedContainer(
+          duration: animDuration,
           curve: Curves.easeOutCubic,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
-            decoration: BoxDecoration(
-              color: widget.backgroundColor,
+          decoration: BoxDecoration(
+            color: widget.backgroundColor,
+            borderRadius: widget.borderRadius,
+            border: resolvedBorder != null
+                ? Border.all(
+                    color: resolvedBorder,
+                    width: _focused ? 2.0 : 1.0,
+                  )
+                : null,
+            boxShadow: shadows,
+          ),
+          child: Material(
+            color: Colors.transparent,
+            borderRadius: widget.borderRadius,
+            child: InkWell(
+              onTap: widget.onTap,
+              onFocusChange: (focused) => setState(() => _focused = focused),
+              onHighlightChanged: (pressed) {
+                if (interactive) setState(() => _pressed = pressed);
+              },
               borderRadius: widget.borderRadius,
-              border: resolvedBorder != null
-                  ? Border.all(
-                      color: resolvedBorder,
-                      width: _hovered && interactive ? 1.3 : 1.0,
-                    )
-                  : null,
-              boxShadow: shadows,
-            ),
-            child: Material(
-              color: Colors.transparent,
-              borderRadius: widget.borderRadius,
-              child: InkWell(
-                onTap: widget.onTap,
-                borderRadius: widget.borderRadius,
-                splashColor: widget.glowColor.withValues(alpha: 0.14),
-                highlightColor: widget.glowColor.withValues(alpha: 0.06),
-                child: widget.padding != null
-                    ? Padding(padding: widget.padding!, child: widget.child)
-                    : widget.child,
-              ),
+              splashColor: widget.glowColor.withValues(alpha: 0.10),
+              highlightColor: widget.glowColor.withValues(alpha: 0.05),
+              child: widget.padding != null
+                  ? Padding(padding: widget.padding!, child: widget.child)
+                  : widget.child,
             ),
           ),
         ),
       ),
     );
+
+    if (interactive && widget.semanticLabel != null) {
+      result = Semantics(
+        button: true,
+        label: widget.semanticLabel,
+        child: result,
+      );
+    }
+
+    return result;
   }
 }
 
-/// Tombol ikon kompak dengan border & pendaran glow saat di-hover.
+/// Tombol ikon kompak dengan target sentuh minimum 44px dan indikator fokus keyboard.
 class GlowIconButton extends StatefulWidget {
   const GlowIconButton({
     super.key,
@@ -291,7 +324,7 @@ class GlowIconButton extends StatefulWidget {
     required this.foregroundColor,
     required this.borderColor,
     this.glowColor,
-    this.size = 38,
+    this.size = 44,
     this.iconSize = 19,
   });
 
@@ -312,74 +345,77 @@ class GlowIconButton extends StatefulWidget {
 class _GlowIconButtonState extends State<GlowIconButton> {
   bool _hovered = false;
   bool _pressed = false;
+  bool _focused = false;
 
   @override
   Widget build(BuildContext context) {
-    final glow = widget.glowColor ?? Theme.of(context).colorScheme.primary;
+    final accent = widget.glowColor ?? Theme.of(context).colorScheme.primary;
     final enabled = widget.onPressed != null;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final hitSize = widget.size < 44 ? 44.0 : widget.size;
 
-    return Tooltip(
-      message: widget.tooltip,
-      child: MouseRegion(
-        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() {
-          _hovered = false;
-          _pressed = false;
-        }),
-        child: GestureDetector(
-          onTapDown: enabled ? (_) => setState(() => _pressed = true) : null,
-          onTapUp: enabled ? (_) => setState(() => _pressed = false) : null,
-          onTapCancel: enabled ? () => setState(() => _pressed = false) : null,
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: widget.tooltip,
+      child: Tooltip(
+        message: widget.tooltip,
+        child: MouseRegion(
+          cursor: enabled
+              ? SystemMouseCursors.click
+              : SystemMouseCursors.forbidden,
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() {
+            _hovered = false;
+            _pressed = false;
+          }),
           child: AnimatedScale(
-            scale: !enabled
+            scale: (!enabled || reduceMotion)
                 ? 1.0
                 : _pressed
-                    ? 0.92
-                    : (_hovered ? 1.07 : 1.0),
-            duration: const Duration(milliseconds: 150),
+                    ? 0.93
+                    : (_hovered ? 1.04 : 1.0),
+            duration: reduceMotion
+                ? Duration.zero
+                : const Duration(milliseconds: 150),
             curve: Curves.easeOutCubic,
             child: AnimatedContainer(
-              duration: const Duration(milliseconds: 190),
-              width: widget.size,
-              height: widget.size,
+              duration: reduceMotion
+                  ? Duration.zero
+                  : const Duration(milliseconds: 180),
+              width: hitSize,
+              height: hitSize,
               decoration: BoxDecoration(
                 color: _hovered
-                    ? Color.lerp(widget.backgroundColor, glow, 0.14)
+                    ? Color.lerp(widget.backgroundColor, accent, 0.10)
                     : widget.backgroundColor,
-                borderRadius: BorderRadius.circular(11),
-                border: _hovered
-                    ? Border.all(
-                        color: glow.withValues(alpha: 0.45),
-                        width: 1.2,
-                      )
+                borderRadius: BorderRadius.circular(12),
+                border: _focused
+                    ? Border.all(color: accent, width: 2.0)
                     : null,
-                boxShadow: _hovered
-                    ? <BoxShadow>[
-                        BoxShadow(
-                          color: glow.withValues(alpha: 0.36),
-                          blurRadius: 14,
-                          offset: const Offset(0, 3),
-                        ),
-                      ]
-                    : <BoxShadow>[
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.05),
-                          blurRadius: 8,
-                          offset: const Offset(0, 2),
-                        ),
-                      ],
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: _hovered ? 0.10 : 0.05),
+                    blurRadius: _hovered ? 12 : 8,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
               ),
               child: Material(
                 color: Colors.transparent,
-                borderRadius: BorderRadius.circular(11),
+                borderRadius: BorderRadius.circular(12),
                 child: InkWell(
                   onTap: widget.onPressed,
-                  borderRadius: BorderRadius.circular(11),
+                  onFocusChange: (focused) =>
+                      setState(() => _focused = focused),
+                  onHighlightChanged: (pressed) {
+                    if (enabled) setState(() => _pressed = pressed);
+                  },
+                  borderRadius: BorderRadius.circular(12),
                   child: Icon(
                     widget.icon,
                     size: widget.iconSize,
-                    color: _hovered ? glow : widget.foregroundColor,
+                    color: widget.foregroundColor,
                   ),
                 ),
               ),

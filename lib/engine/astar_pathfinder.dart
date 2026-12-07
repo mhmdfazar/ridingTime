@@ -1,5 +1,6 @@
 import 'dart:math' as math;
-import 'dart:ui';
+
+import 'package:latlong2/latlong.dart';
 
 import '../models/astar_result.dart';
 import '../models/road_network.dart';
@@ -19,15 +20,16 @@ class _HeapEntry {
   final double gScore;
 }
 
-/// Mesin algoritma pencarian jalur optimal A* (A-Star) untuk graf jaringan jalan garis.
+/// Mesin algoritma pencarian jalur optimal A* (A-Star) untuk graf jaringan jalan
+/// geografis nyata Kota Serang & Kabupaten Serang.
 ///
-/// Menghitung rute utama paling efisien, rute alternatif pembanding (gaya Google Maps),
-/// instruksi belokan demi belokan (*turn-by-turn*), serta rekaman langkah cabang real-time.
+/// Menggunakan rumus jarak **Haversine (km)** untuk bobot jarak aktual `g(n)`
+/// dan fungsi heuristik `h(n)`, sehingga memenuhi sifat admissible & optimal.
 class AStarPathfinder {
   const AStarPathfinder();
 
-  /// Menjalankan pencarian jalur optimal A* dari [originNodeId] ke [destinationNodeId],
-  /// beserta pencarian rute alternatif pembanding bila tersedia.
+  /// Menjalankan pencarian jalur optimal A* dari [originNodeId] (Start State)
+  /// menuju [destinationNodeId] (Goal State), beserta rute alternatif pembanding.
   AStarResult findPath({
     required RoadNetworkMap map,
     required String originNodeId,
@@ -111,6 +113,9 @@ class AStarPathfinder {
             newlyOpenedEdgeIds: const [],
             evaluatedCount: 1,
             fScore: 0.0,
+            gScore: 0.0,
+            hScore: 0.0,
+            nodeLabel: originNode.label ?? originNodeId,
           ),
         ],
         metrics: const AStarMetrics(
@@ -126,6 +131,7 @@ class AStarPathfinder {
       );
     }
 
+    // Pengali minimum agar heuristik Haversine h(n) selalu admissible (tidak overestimate).
     double minMultiplier = double.infinity;
     for (final edge in map.edges) {
       if (edge.isTraversable && edge.costMultiplier < minMultiplier) {
@@ -136,10 +142,12 @@ class AStarPathfinder {
 
     final totalNodes = math.max(1, map.nodes.length);
     final gScore = <String, double>{originNodeId: 0.0};
+    final hScoreMap = <String, double>{};
     final fScore = <String, double>{};
     final cameFromNode = <String, String>{};
     final cameFromEdge = <String, String>{};
     final closed = <String>{};
+    final openActive = <String>{originNodeId};
     final openedEdgesSeen = <String>{};
 
     final openHeap = MinHeap<_HeapEntry>((a, b) {
@@ -154,7 +162,9 @@ class AStarPathfinder {
     final stopwatch = Stopwatch()..start();
 
     final startH =
-        (goalNode.position - originNode.position).distance * minMultiplier;
+        haversineDistanceKm(originNode.position, goalNode.position) *
+        minMultiplier;
+    hScoreMap[originNodeId] = startH;
     fScore[originNodeId] = startH;
     openHeap.push(
       _HeapEntry(
@@ -165,12 +175,40 @@ class AStarPathfinder {
       ),
     );
 
+    List<AStarOpenEntry> buildOpenPreview() {
+      final entries = <AStarOpenEntry>[];
+      for (final id in openActive) {
+        final f = fScore[id];
+        final g = gScore[id];
+        final h = hScoreMap[id];
+        if (f == null || g == null || h == null) continue;
+        final n = map.nodeById(id);
+        entries.add(
+          AStarOpenEntry(
+            nodeId: id,
+            label: n?.label ?? id,
+            gScore: g,
+            hScore: h,
+            fScore: f,
+          ),
+        );
+      }
+      entries.sort((a, b) => a.fScore.compareTo(b.fScore));
+      return entries.take(5).toList(growable: false);
+    }
+
     while (openHeap.isNotEmpty) {
       final current = openHeap.pop();
       final currentId = current.nodeId;
 
       if (closed.contains(currentId)) continue;
+      openActive.remove(currentId);
       closed.add(currentId);
+
+      final currentNodeObj = map.nodeById(currentId);
+      final arrivedEdgeObj = cameFromEdge[currentId] != null
+          ? map.edgeById(cameFromEdge[currentId]!)
+          : null;
 
       if (currentId == destinationNodeId) {
         steps.add(
@@ -180,6 +218,11 @@ class AStarPathfinder {
             newlyOpenedEdgeIds: const [],
             evaluatedCount: closed.length,
             fScore: current.fScore,
+            gScore: current.gScore,
+            hScore: current.hScore,
+            nodeLabel: currentNodeObj?.label ?? currentId,
+            roadName: arrivedEdgeObj?.roadName,
+            openListPreview: buildOpenPreview(),
           ),
         );
         found = true;
@@ -198,8 +241,8 @@ class AStarPathfinder {
         if (neighborNode == null) continue;
 
         final penalty = penalizedEdgeIds.contains(edge.id) ? 3.5 : 1.0;
-        final edgeWeight = edge.lengthUnits * edge.costMultiplier * penalty;
-        final tentativeG = (gScore[currentId] ?? double.infinity) + edgeWeight;
+        final edgeWeightKm = edge.distanceKm * edge.costMultiplier * penalty;
+        final tentativeG = (gScore[currentId] ?? double.infinity) + edgeWeightKm;
 
         if (tentativeG < (gScore[neighborId] ?? double.infinity)) {
           cameFromNode[neighborId] = currentId;
@@ -207,10 +250,12 @@ class AStarPathfinder {
           gScore[neighborId] = tentativeG;
 
           final h =
-              (goalNode.position - neighborNode.position).distance *
+              haversineDistanceKm(neighborNode.position, goalNode.position) *
               minMultiplier;
           final f = tentativeG + h;
+          hScoreMap[neighborId] = h;
           fScore[neighborId] = f;
+          openActive.add(neighborId);
 
           openHeap.push(
             _HeapEntry(
@@ -234,6 +279,11 @@ class AStarPathfinder {
           newlyOpenedEdgeIds: newlyOpened,
           evaluatedCount: closed.length,
           fScore: current.fScore,
+          gScore: current.gScore,
+          hScore: current.hScore,
+          nodeLabel: currentNodeObj?.label ?? currentId,
+          roadName: arrivedEdgeObj?.roadName,
+          openListPreview: buildOpenPreview(),
         ),
       );
     }
@@ -279,8 +329,8 @@ class AStarPathfinder {
     final orderedNodes = nodePath.reversed.toList(growable: false);
     final orderedEdges = edgePath.reversed.toList(growable: false);
 
-    final polylinePoints = <Offset>[originNode.position];
-    double totalUnits = 0.0;
+    final rawRoutePoints = <LatLng>[originNode.position];
+    double totalDistanceKm = 0.0;
     double weightedCost = 0.0;
     double totalHours = 0.0;
     final edgeKmList = <double>[];
@@ -288,28 +338,37 @@ class AStarPathfinder {
     for (int i = 0; i < orderedEdges.length; i++) {
       final fromId = orderedNodes[i];
       final toId = orderedNodes[i + 1];
-      final fromNode = map.nodeById(fromId)!;
-      final toNode = map.nodeById(toId)!;
       final edge = map.edgeById(orderedEdges[i])!;
+      final edgeFrom = map.nodeById(edge.fromNodeId)!;
+      final edgeTo = map.nodeById(edge.toNodeId)!;
+      final reversed = edge.fromNodeId != fromId;
 
-      final sampled = edge.samplePoints(
-        fromNode.position,
-        toNode.position,
-        segments: 12,
+      final geom = edge.geometryPoints(
+        edgeFrom.position,
+        edgeTo.position,
+        reversed: reversed,
       );
-      if (sampled.length > 1) {
-        polylinePoints.addAll(sampled.skip(1));
+      if (geom.length > 1) {
+        rawRoutePoints.addAll(geom.skip(1));
+      } else {
+        final target = map.nodeById(toId);
+        if (target != null) rawRoutePoints.add(target.position);
       }
 
-      totalUnits += edge.lengthUnits;
-      weightedCost += edge.lengthUnits * edge.costMultiplier;
-      final segKm = map.unitsToKm(edge.lengthUnits);
-      edgeKmList.add(segKm);
+      totalDistanceKm += edge.distanceKm;
+      weightedCost += edge.distanceKm * edge.costMultiplier;
+      edgeKmList.add(edge.distanceKm);
       final speed = math.max(12.0, edge.estimatedSpeedKmh);
-      totalHours += segKm / speed;
+      totalHours += edge.distanceKm / speed;
     }
 
-    final totalDistanceKm = map.unitsToKm(totalUnits);
+    // Haluskan kurva jalur dengan Centripetal Catmull-Rom Spline agar tidak patah/tajam
+    // (sekaligus menjadi fallback mulus jika OSRM sedang offline).
+    final polylinePoints = smoothCatmullRomPolyline(
+      rawRoutePoints,
+      samplesPerSegment: 6,
+    );
+
     final estimatedMinutes = totalHours * 60.0;
     final avgSpeedKmh = totalHours > 0 ? totalDistanceKm / totalHours : 0.0;
 
@@ -367,7 +426,7 @@ class AStarPathfinder {
 
       if (i == orderedEdges.length - 1) {
         dir = TurnDirection.arrive;
-        title = 'Tiba di tujuan melalui ${edge.roadName}';
+        title = 'Tiba di Goal State melalui ${edge.roadName}';
       } else if (i == 0) {
         dir = TurnDirection.straight;
         title = 'Melaju ke ${edge.roadName}';
@@ -375,24 +434,20 @@ class AStarPathfinder {
         final prevA = map.nodeById(orderedNodes[i - 1])!.position;
         final curr = map.nodeById(orderedNodes[i])!.position;
         final nextB = map.nodeById(orderedNodes[i + 1])!.position;
-        final v1 = curr - prevA;
-        final v2 = nextB - curr;
-        final angleRad = math.atan2(
-          v1.dx * v2.dy - v1.dy * v2.dx,
-          v1.dx * v2.dx + v1.dy * v2.dy,
-        );
-        final angleDeg = angleRad * 180.0 / math.pi;
+        final b1 = bearingDegrees(prevA, curr);
+        final b2 = bearingDegrees(curr, nextB);
+        final deltaDeg = ((b2 - b1 + 540.0) % 360.0) - 180.0;
 
-        if (angleDeg.abs() < 22) {
+        if (deltaDeg.abs() < 22) {
           dir = TurnDirection.straight;
           title = 'Lurus terus di ${edge.roadName}';
-        } else if (angleDeg >= 22 && angleDeg < 58) {
+        } else if (deltaDeg >= 22 && deltaDeg < 58) {
           dir = TurnDirection.slightRight;
           title = 'Serong kanan menuju ${edge.roadName}';
-        } else if (angleDeg >= 58) {
+        } else if (deltaDeg >= 58) {
           dir = TurnDirection.right;
           title = 'Belok kanan ke ${edge.roadName}';
-        } else if (angleDeg <= -22 && angleDeg > -58) {
+        } else if (deltaDeg <= -22 && deltaDeg > -58) {
           dir = TurnDirection.slightLeft;
           title = 'Serong kiri menuju ${edge.roadName}';
         } else {

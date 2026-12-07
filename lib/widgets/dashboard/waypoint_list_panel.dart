@@ -47,7 +47,7 @@ class WaypointListPanel extends StatelessWidget {
                   children: [
                     Expanded(
                       child: Text(
-                        'Titik Tujuan Kota',
+                        'Daftar Goal State Serang',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -83,7 +83,7 @@ class WaypointListPanel extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Text(
-                  'Ketuk titik di bawah atau langsung pada peta untuk mencari jalur A*.',
+                  'Ketuk Goal State di bawah atau langsung pada peta Serang untuk mencari jalur A*.',
                   style: TextStyle(
                     fontSize: 11,
                     color: palette.textMuted,

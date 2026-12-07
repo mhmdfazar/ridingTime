@@ -5,10 +5,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/theme/app_theme.dart';
 
-/// Layar pembuka animasi (Splash Intro) saat aplikasi `ridingTime` pertama dibuka.
-/// Menampilkan penggambar jalur kurva A* real-time, motor rider melaju,
-/// persentase kesiapan, pendaran cincin neon, serta melaporkan titik koordinat
-/// lencana logo agar transisi Circular Iris Reveal mekar tepat dari logo tersebut.
+/// Layar pembuka animasi (Splash Intro) bernuansa Royal Cobalt (#014BAA),
+/// Deep Navy (#052659), Midnight (#021024), dan Ice Blue (#C1E8FF)
+/// dengan skuter mulus yang melaju sepanjang kurva A*.
 class SplashIntroScreen extends StatefulWidget {
   const SplashIntroScreen({
     super.key,
@@ -44,9 +43,9 @@ class _SplashIntroScreenState extends State<SplashIntroScreen>
 
     _logoFade = CurvedAnimation(
       parent: _controller,
-      curve: const Interval(0.0, 0.42, curve: Curves.easeOutCubic),
+      curve: const Interval(0.0, 0.40, curve: Curves.easeOutCubic),
     );
-    _logoScale = Tween<double>(begin: 0.86, end: 1.0).animate(
+    _logoScale = Tween<double>(begin: 0.88, end: 1.0).animate(
       CurvedAnimation(
         parent: _controller,
         curve: const Interval(0.0, 0.48, curve: Curves.easeOutBack),
@@ -54,7 +53,7 @@ class _SplashIntroScreenState extends State<SplashIntroScreen>
     );
     _routeProgress = CurvedAnimation(
       parent: _controller,
-      curve: const Interval(0.14, 0.90, curve: Curves.easeInOutCubic),
+      curve: const Interval(0.12, 0.92, curve: Curves.easeInOutCubic),
     );
 
     _controller.addStatusListener((status) {
@@ -84,11 +83,22 @@ class _SplashIntroScreenState extends State<SplashIntroScreen>
 
   @override
   Widget build(BuildContext context) {
-    final palette = context.palette;
-    final darkGradientTop =
-        palette.isDark ? const Color(0xFF061A10) : const Color(0xFF0B3B1E);
-    final darkGradientBottom =
-        palette.isDark ? const Color(0xFF090F1A) : const Color(0xFF145A32);
+    final isDark = context.palette.isDark;
+    final List<Color> bgColors = isDark
+        ? const [
+            Color(0xFF052659),
+            Color(0xFF031838),
+            Color(0xFF021024),
+          ]
+        : const [
+            Color(0xFF014BAA),
+            Color(0xFF052659),
+            Color(0xFF021024),
+          ];
+
+    const Color onBgPrimary = Colors.white;
+    const Color onBgSecondary = Color(0xFFC1E8FF);
+    const Color accentPowder = Color(0xFF7DA0CA);
 
     return Scaffold(
       body: Container(
@@ -96,11 +106,7 @@ class _SplashIntroScreenState extends State<SplashIntroScreen>
           gradient: LinearGradient(
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
-            colors: [
-              darkGradientTop,
-              darkGradientBottom,
-              const Color(0xFF0B1220),
-            ],
+            colors: bgColors,
           ),
         ),
         child: SafeArea(
@@ -127,32 +133,33 @@ class _SplashIntroScreenState extends State<SplashIntroScreen>
                                         .clamp(0.0, 1.0);
                                 return Container(
                                   key: _badgeKey,
-                                  width: 78,
-                                  height: 78,
+                                  width: 82,
+                                  height: 82,
                                   decoration: BoxDecoration(
                                     gradient: const LinearGradient(
                                       begin: Alignment.topLeft,
                                       end: Alignment.bottomRight,
                                       colors: [
-                                        Color(0xFF84CC16),
-                                        Color(0xFF16A34A),
+                                        Colors.white,
+                                        Color(0xFFC1E8FF),
                                       ],
                                     ),
-                                    borderRadius: BorderRadius.circular(24),
+                                    borderRadius: BorderRadius.circular(
+                                      RidingRadius.hero,
+                                    ),
                                     border: Border.all(
                                       color: Colors.white.withValues(
-                                        alpha: 0.22 + readyBurst * 0.48,
+                                        alpha: 0.45 + readyBurst * 0.40,
                                       ),
-                                      width: 1.5 + readyBurst * 1.0,
+                                      width: 1.5 + readyBurst * 0.8,
                                     ),
                                     boxShadow: [
                                       BoxShadow(
-                                        color: const Color(0xFF22C55E)
+                                        color: const Color(0xFF021024)
                                             .withValues(
-                                              alpha: 0.44 + readyBurst * 0.35,
+                                              alpha: 0.36 + readyBurst * 0.14,
                                             ),
-                                        blurRadius: 28 + readyBurst * 18,
-                                        spreadRadius: 2 + readyBurst * 5,
+                                        blurRadius: 24 + readyBurst * 12,
                                         offset: const Offset(0, 10),
                                       ),
                                     ],
@@ -163,38 +170,40 @@ class _SplashIntroScreenState extends State<SplashIntroScreen>
                               child: const Icon(
                                 Icons.two_wheeler_rounded,
                                 size: 42,
-                                color: Colors.white,
+                                color: Color(0xFF014BAA),
                               ),
                             ),
                             const SizedBox(height: 18),
-                            const Text(
+                            Text(
                               'ridingTime',
-                              style: TextStyle(
-                                fontFamily: 'SpaceGrotesk',
-                                fontSize: 34,
-                                fontWeight: FontWeight.w700,
-                                color: Colors.white,
-                                letterSpacing: -0.9,
-                              ),
+                              style: Theme.of(context).textTheme.displayLarge
+                                  ?.copyWith(
+                                    fontFamily: 'Syne',
+                                    fontSize: 34,
+                                    fontWeight: FontWeight.w800,
+                                    color: onBgPrimary,
+                                    letterSpacing: -0.6,
+                                  ),
                             ),
                             const SizedBox(height: 6),
                             Text(
-                              'Navigasi Rute Motor A* · Live Urban Maps',
+                              'Navigasi Rute Motor · Peta Kota Langsung',
                               textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w500,
-                                color: Colors.white.withValues(alpha: 0.78),
-                              ),
+                              style: Theme.of(context).textTheme.bodyMedium
+                                  ?.copyWith(
+                                    fontFamily: 'Outfit',
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: onBgSecondary,
+                                  ),
                             ),
                           ],
                         ),
                       ),
                     ),
                     const SizedBox(height: 28),
-                    // Kanvas animasi kurva jalur rute A* & pergerakan motor
                     SizedBox(
-                      height: 88,
+                      height: 96,
                       width: double.infinity,
                       child: AnimatedBuilder(
                         animation: _controller,
@@ -208,27 +217,29 @@ class _SplashIntroScreenState extends State<SplashIntroScreen>
                         },
                       ),
                     ),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 18),
                     AnimatedBuilder(
                       animation: _controller,
                       builder: (context, _) {
                         final pct =
                             (_controller.value * 100).round().clamp(0, 100);
                         final statusLabel = _controller.value >= 0.88
-                            ? 'Rute siap! Membuka dashboard...'
-                            : 'Menyiapkan jaringan jalan & heuristik A*...';
+                            ? 'Rute siap, membuka dashboard...'
+                            : 'Menyiapkan jaringan jalan & rute A*...';
                         return Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             ClipRRect(
-                              borderRadius: BorderRadius.circular(999),
+                              borderRadius: BorderRadius.circular(
+                                RidingRadius.pill,
+                              ),
                               child: LinearProgressIndicator(
                                 value: _controller.value.clamp(0.05, 1.0),
-                                minHeight: 5,
+                                minHeight: 6,
                                 backgroundColor:
-                                    Colors.white.withValues(alpha: 0.14),
+                                    accentPowder.withValues(alpha: 0.28),
                                 valueColor: const AlwaysStoppedAnimation<Color>(
-                                  Color(0xFFA3E635),
+                                  Color(0xFFC1E8FF),
                                 ),
                               ),
                             ),
@@ -240,10 +251,8 @@ class _SplashIntroScreenState extends State<SplashIntroScreen>
                                   _controller.value >= 0.88
                                       ? Icons.check_circle_rounded
                                       : Icons.route_rounded,
-                                  size: 14,
-                                  color: _controller.value >= 0.88
-                                      ? const Color(0xFFA3E635)
-                                      : Colors.white.withValues(alpha: 0.72),
+                                  size: 15,
+                                  color: onBgSecondary,
                                 ),
                                 const SizedBox(width: 6),
                                 Flexible(
@@ -251,22 +260,27 @@ class _SplashIntroScreenState extends State<SplashIntroScreen>
                                     statusLabel,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w500,
-                                      color:
-                                          Colors.white.withValues(alpha: 0.80),
-                                    ),
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall
+                                        ?.copyWith(
+                                          fontFamily: 'Outfit',
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w500,
+                                          color: onBgSecondary,
+                                        ),
                                   ),
                                 ),
                                 const SizedBox(width: 8),
                                 Text(
                                   '$pct%',
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w800,
-                                    color: Color(0xFFBEF264),
-                                  ),
+                                  style: Theme.of(context).textTheme.labelLarge
+                                      ?.copyWith(
+                                        fontFamily: 'Outfit',
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w800,
+                                        color: onBgPrimary,
+                                      ),
                                 ),
                               ],
                             ),
@@ -286,31 +300,40 @@ class _SplashIntroScreenState extends State<SplashIntroScreen>
 }
 
 class _SplashRoutePainter extends CustomPainter {
-  const _SplashRoutePainter({required this.progress, required this.rawTime});
+  const _SplashRoutePainter({
+    required this.progress,
+    required this.rawTime,
+  });
 
   final double progress;
   final double rawTime;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final start = Offset(24, size.height * 0.72);
-    final end = Offset(size.width - 24, size.height * 0.28);
+    const midnight = Color(0xFF021024);
+    const royal = Color(0xFF014BAA);
+    const steel = Color(0xFF5483B3);
+    const powder = Color(0xFF7DA0CA);
+    const ice = Color(0xFFC1E8FF);
+    const ivory = Colors.white;
+
+    final start = Offset(26, size.height * 0.72);
+    final end = Offset(size.width - 26, size.height * 0.30);
     final routePath = ui.Path()
       ..moveTo(start.dx, start.dy)
       ..cubicTo(
         size.width * 0.34,
-        size.height * 0.92,
-        size.width * 0.60,
-        size.height * 0.10,
+        size.height * 0.90,
+        size.width * 0.62,
+        size.height * 0.12,
         end.dx,
         end.dy,
       );
 
-    // Garis pratinjau jalur gelap halus.
     canvas.drawPath(
       routePath,
       Paint()
-        ..color = Colors.white.withValues(alpha: 0.16)
+        ..color = powder.withValues(alpha: 0.28)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 6.0
         ..strokeCap = StrokeCap.round,
@@ -326,55 +349,131 @@ class _SplashRoutePainter extends CustomPainter {
       canvas.drawPath(
         active,
         Paint()
-          ..color = const Color(0xFFA3E635).withValues(alpha: 0.32)
+          ..color = steel.withValues(alpha: 0.45)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 14.0
+          ..strokeWidth = 11.0
           ..strokeCap = StrokeCap.round,
       );
       canvas.drawPath(
         active,
         Paint()
-          ..color = const Color(0xFFBEF264)
+          ..color = ice
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 5.0
+          ..strokeWidth = 4.6
           ..strokeCap = StrokeCap.round,
       );
     }
 
-    // Titik awal.
-    canvas.drawCircle(start, 6.5, Paint()..color = Colors.white);
-    canvas.drawCircle(start, 4.0, Paint()..color = const Color(0xFF16A34A));
+    canvas.drawCircle(start, 6.5, Paint()..color = ivory);
+    canvas.drawCircle(start, 3.8, Paint()..color = royal);
 
-    // Titik tujuan dengan denyut konsentris.
-    final pulse = (rawTime * 2.2) % 1.0;
+    final pulse = (rawTime * 2.0) % 1.0;
     canvas.drawCircle(
       end,
-      8.0 + pulse * 12.0,
-      Paint()..color = const Color(0xFF38BDF8).withValues(alpha: 1.0 - pulse),
+      8.0 + pulse * 11.0,
+      Paint()..color = ice.withValues(alpha: 0.65 * (1.0 - pulse)),
     );
-    canvas.drawCircle(end, 7.5, Paint()..color = Colors.white);
-    canvas.drawCircle(end, 4.5, Paint()..color = const Color(0xFF0EA5E9));
+    canvas.drawCircle(end, 7.5, Paint()..color = ivory);
+    canvas.drawCircle(end, 4.2, Paint()..color = steel);
 
-    // Penanda rider melaju mulus di ujung jalur aktif.
     final tangent = metric.getTangentForOffset(revealedLen);
     if (tangent != null) {
       final angle = math.atan2(tangent.vector.dy, tangent.vector.dx);
+      final leanBounce = math.sin(progress * math.pi * 4.0) * 0.04;
       canvas.save();
-      canvas.translate(tangent.position.dx, tangent.position.dy);
-      canvas.rotate(angle);
-      canvas.drawCircle(
-        Offset.zero,
-        11,
-        Paint()..color = const Color(0xFFA3E635).withValues(alpha: 0.42),
+      canvas.translate(tangent.position.dx, tangent.position.dy - 6.0);
+      canvas.rotate(angle * 0.72 + leanBounce);
+
+      final beam = ui.Path()
+        ..moveTo(12, -5)
+        ..lineTo(30, -10)
+        ..lineTo(30, 1)
+        ..close();
+      canvas.drawPath(
+        beam,
+        Paint()..color = ice.withValues(alpha: 0.35),
       );
-      canvas.drawCircle(Offset.zero, 6.5, Paint()..color = Colors.white);
-      canvas.drawCircle(
-        const Offset(2.5, 0),
-        2.6,
-        Paint()..color = const Color(0xFF15803D),
+
+      canvas.drawLine(
+        const Offset(-23, -6),
+        const Offset(-14, -6),
+        Paint()
+          ..color = ice.withValues(alpha: 0.85)
+          ..strokeWidth = 1.6
+          ..strokeCap = StrokeCap.round,
       );
+      canvas.drawLine(
+        const Offset(-20, -2),
+        const Offset(-13, -2),
+        Paint()
+          ..color = powder.withValues(alpha: 0.70)
+          ..strokeWidth = 1.3
+          ..strokeCap = StrokeCap.round,
+      );
+
+      final spin = progress * math.pi * 6.0;
+      _drawSplashWheel(canvas, const Offset(-9.5, 4.5), 4.6, spin, midnight, ice);
+      _drawSplashWheel(canvas, const Offset(10.0, 4.5), 4.6, spin, midnight, ice);
+
+      final body = ui.Path()
+        ..moveTo(-13, 2.5)
+        ..quadraticBezierTo(-13, -4.5, -5.5, -4.5)
+        ..lineTo(2.5, -3.5)
+        ..quadraticBezierTo(6.5, -4.5, 8.5, -10.5)
+        ..quadraticBezierTo(11.5, -11.0, 12.2, -7.0)
+        ..lineTo(13.2, 2.5)
+        ..quadraticBezierTo(7.5, 1.0, 4.0, 2.8)
+        ..lineTo(-5.0, 2.8)
+        ..close();
+      canvas.drawPath(body, Paint()..color = ivory);
+
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          const Rect.fromLTWH(-9.5, -6.2, 7.5, 2.2),
+          const Radius.circular(1.1),
+        ),
+        Paint()..color = midnight,
+      );
+      final torso = ui.Path()
+        ..moveTo(-6.5, -6.0)
+        ..quadraticBezierTo(-3.5, -14.5, 1.5, -13.0)
+        ..lineTo(6.8, -9.2)
+        ..quadraticBezierTo(2.0, -7.2, -3.0, -5.8)
+        ..close();
+      canvas.drawPath(torso, Paint()..color = ice);
+      canvas.drawCircle(
+        const Offset(1.0, -16.5),
+        4.0,
+        Paint()..color = ivory,
+      );
+      canvas.drawArc(
+        const Rect.fromLTWH(0.5, -18.5, 5.2, 4.0),
+        -0.5,
+        1.1,
+        true,
+        Paint()..color = midnight,
+      );
+
       canvas.restore();
     }
+  }
+
+  void _drawSplashWheel(
+    Canvas canvas,
+    Offset center,
+    double radius,
+    double spin,
+    Color tireColor,
+    Color rimColor,
+  ) {
+    canvas.drawCircle(center, radius, Paint()..color = tireColor);
+    canvas.drawCircle(center, radius * 0.52, Paint()..color = rimColor);
+    final spokePaint = Paint()
+      ..color = tireColor
+      ..strokeWidth = 1.0;
+    final dx = math.cos(spin) * (radius * 0.48);
+    final dy = math.sin(spin) * (radius * 0.48);
+    canvas.drawLine(center - Offset(dx, dy), center + Offset(dx, dy), spokePaint);
   }
 
   @override

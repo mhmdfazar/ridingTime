@@ -42,10 +42,10 @@ class RouteStatusStepper extends StatelessWidget {
 
         final steps = [
           _StatusStepData(
-            title: 'Titik Tujuan Dipilih',
+            title: 'Goal State Dipilih',
             subtitle: hasTarget
                 ? controller.selectedWaypoint!.name
-                : 'Ketuk lokasi tujuan di peta',
+                : 'Ketuk lokasi Goal State di peta',
             isDone: currentStep >= 1,
             isActive: currentStep == 0,
           ),
@@ -72,9 +72,9 @@ class RouteStatusStepper extends StatelessWidget {
             isActive: currentStep == 3,
           ),
           _StatusStepData(
-            title: 'Tiba di Tujuan',
+            title: 'Tiba di Goal State',
             subtitle: currentStep >= 4
-                ? 'Pengendara sampai di ${controller.selectedWaypoint?.name ?? "tujuan"}'
+                ? 'Pengendara sampai di Goal State ${controller.selectedWaypoint?.name ?? ""}'
                 : 'Menunggu kedatangan pengendara',
             isDone: currentStep >= 4,
             isActive: false,
@@ -106,10 +106,9 @@ class RouteStatusStepper extends StatelessWidget {
                       'Status Rute',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontFamily: 'SpaceGrotesk',
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontFamily: 'BricolageGrotesque',
+                        fontSize: 14.5,
                         color: palette.textPrimary,
                       ),
                     ),

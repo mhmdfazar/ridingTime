@@ -93,92 +93,104 @@ class RidingPalette extends ThemeExtension<RidingPalette> {
   final Color routeTraveled;
   final Color routeAlternative;
 
-  /// Palet terang bergaya pusat kendali logistik & peta vektor modern.
+  Color get royalBlue => const Color(0xFF014BAA);
+  Color get deepNavy => const Color(0xFF052659);
+  Color get midnightNavy => const Color(0xFF021024);
+  Color get royalIndigo => const Color(0xFF27187E);
+  Color get steelBlue => const Color(0xFF5483B3);
+  Color get powderBlue => const Color(0xFF7DA0CA);
+  Color get iceBlue => const Color(0xFFC1E8FF);
+  Color get onBrandPrimary =>
+      isDark ? const Color(0xFF021024) : Colors.white;
+
+  /// Palet terang bernuansa Warm Ivory (#FFFFFF), Ice Blue (#C1E8FF),
+  /// Steel (#5483B3), Royal Blue (#014BAA), Deep Navy (#052659), dan Midnight (#021024).
   static const RidingPalette light = RidingPalette(
     isDark: false,
-    canvasBg: Color(0xFFF4F6FA),
+    canvasBg: Color(0xFFF6F9FC),
     cardBg: Color(0xFFFFFFFF),
-    cardAltBg: Color(0xFFF8FAFC),
-    cardBorder: Color(0xFFE2E8F0),
-    textPrimary: Color(0xFF0F172A),
-    textSecondary: Color(0xFF475569),
-    textMuted: Color(0xFF94A3B8),
-    brandPrimary: Color(0xFF5B4DFF),
-    brandSecondary: Color(0xFF0284C7),
-    accentCyan: Color(0xFF0EA5E9),
-    statusSuccess: Color(0xFF10B981),
-    statusWarning: Color(0xFFF59E0B),
-    statusDanger: Color(0xFFEF4444),
-    etaCardBg: Color(0xFF111622),
-    etaCardBorder: Color(0xFF232B3E),
-    etaTextPrimary: Color(0xFFF8FAFC),
-    etaTextSecondary: Color(0xFF94A3B8),
+    cardAltBg: Color(0xFFEAF4FC),
+    cardBorder: Color(0xFFD2E4F4),
+    textPrimary: Color(0xFF021024),
+    textSecondary: Color(0xFF052659),
+    textMuted: Color(0xFF385273),
+    brandPrimary: Color(0xFF014BAA),
+    brandSecondary: Color(0xFF5483B3),
+    accentCyan: Color(0xFF7DA0CA),
+    statusSuccess: Color(0xFF047857),
+    statusWarning: Color(0xFFB45309),
+    statusDanger: Color(0xFFB91C1C),
+    etaCardBg: Color(0xFF021024),
+    etaCardBorder: Color(0xFF052659),
+    etaTextPrimary: Color(0xFFFFFFFF),
+    etaTextSecondary: Color(0xFFC1E8FF),
     glassBg: Color(0xD9FFFFFF),
-    glassBorder: Color(0xCCFFFFFF),
-    mapGround: Color(0xFFECF2EC),
-    mapRiver: Color(0xFFCDE6F5),
-    mapPark: Color(0xFFD6EBD7),
-    mapBuilding: Color(0xFFDEE5EE),
-    mapBuildingShadow: Color(0xFFCBD5E1),
-    mapRoadCasing: Color(0xFFCBD5E1),
-    mapRoad: Color(0xFFF8FAFC),
+    glassBorder: Color(0xE6C1E8FF),
+    mapGround: Color(0xFFEEF5FB),
+    mapRiver: Color(0xFFC1E8FF),
+    mapPark: Color(0xFFD6ECE1),
+    mapBuilding: Color(0xFFDDE9F5),
+    mapBuildingShadow: Color(0xFFC2D4E6),
+    mapRoadCasing: Color(0xFFBACCE0),
+    mapRoad: Color(0xFFFFFFFF),
     mapHighway: Color(0xFFFFFFFF),
-    mapExpressway: Color(0xFFFEF3C7),
-    mapExpresswayCasing: Color(0xFFF59E0B),
-    mapHighwayCenter: Color(0xFF94A3B8),
-    mapDistrictLabel: Color(0x4D334155),
-    mapCongestionMedium: Color(0xFFF59E0B),
-    mapCongestionHigh: Color(0xFFEF4444),
-    astarClosedEdge: Color(0xFF6366F1),
-    astarOpenEdge: Color(0xFF0EA5E9),
-    astarActiveScanner: Color(0xFFF59E0B),
-    routeRemaining: Color(0xFF1A73E8),
-    routeTraveled: Color(0xFF10B981),
-    routeAlternative: Color(0xFF94A3B8),
+    mapExpressway: Color(0xFFDFEEFC),
+    mapExpresswayCasing: Color(0xFF5483B3),
+    mapHighwayCenter: Color(0xFF7DA0CA),
+    mapDistrictLabel: Color(0x52052659),
+    mapCongestionMedium: Color(0xFFD97706),
+    mapCongestionHigh: Color(0xFFB91C1C),
+    astarClosedEdge: Color(0xFF5483B3),
+    astarOpenEdge: Color(0xFF7DA0CA),
+    astarActiveScanner: Color(0xFF014BAA),
+    routeRemaining: Color(0xFF014BAA),
+    routeTraveled: Color(0xFF047857),
+    routeAlternative: Color(0xFF7DA0CA),
   );
 
-  /// Palet gelap bergaya command center malam dengan garis rute neon terukur.
+  /// Palet gelap bernuansa Midnight Navy (#021024), Deep Sapphire (#052659),
+  /// Steel (#5483B3), Powder (#7DA0CA), dan Ice Mist (#C1E8FF).
   static const RidingPalette dark = RidingPalette(
     isDark: true,
-    canvasBg: Color(0xFF090D16),
-    cardBg: Color(0xFF111827),
-    cardAltBg: Color(0xFF162033),
-    cardBorder: Color(0xFF222E44),
-    textPrimary: Color(0xFFF1F5F9),
-    textSecondary: Color(0xFF94A3B8),
-    textMuted: Color(0xFF64748B),
-    brandPrimary: Color(0xFF7C6FFF),
-    brandSecondary: Color(0xFF38BDF8),
-    accentCyan: Color(0xFF22D3EE),
+    canvasBg: Color(0xFF021024),
+    cardBg: Color(0xFF041C3D),
+    cardAltBg: Color(0xFF052659),
+    cardBorder: Color(0xFF19427B),
+    textPrimary: Color(0xFFFFFFFF),
+    textSecondary: Color(0xFFC1E8FF),
+    textMuted: Color(0xFF7DA0CA),
+    brandPrimary: Color(0xFFC1E8FF),
+    brandSecondary: Color(0xFF7DA0CA),
+    accentCyan: Color(0xFF5483B3),
     statusSuccess: Color(0xFF34D399),
     statusWarning: Color(0xFFFBBF24),
     statusDanger: Color(0xFFF87171),
-    etaCardBg: Color(0xFF182236),
-    etaCardBorder: Color(0xFF2B3A57),
-    etaTextPrimary: Color(0xFFF8FAFC),
-    etaTextSecondary: Color(0xFF94A3B8),
-    glassBg: Color(0xCC111827),
-    glassBorder: Color(0x4D94A3B8),
-    mapGround: Color(0xFF0D1420),
-    mapRiver: Color(0xFF102A42),
-    mapPark: Color(0xFF112923),
-    mapBuilding: Color(0xFF192436),
-    mapBuildingShadow: Color(0xFF070C14),
-    mapRoadCasing: Color(0xFF1E293B),
-    mapRoad: Color(0xFF263449),
-    mapHighway: Color(0xFF33445F),
-    mapExpressway: Color(0xFF473A22),
-    mapExpresswayCasing: Color(0xFFD97706),
-    mapHighwayCenter: Color(0xFF64748B),
-    mapDistrictLabel: Color(0x4D94A3B8),
+    etaCardBg: Color(0xFF052659),
+    etaCardBorder: Color(0xFF5483B3),
+    etaTextPrimary: Color(0xFFFFFFFF),
+    etaTextSecondary: Color(0xFFC1E8FF),
+    glassBg: Color(0xCC052659),
+    glassBorder: Color(0x4D7DA0CA),
+    mapGround: Color(0xFF03142C),
+    mapRiver: Color(0xFF052659),
+    mapPark: Color(0xFF072B36),
+    mapBuilding: Color(0xFF082247),
+    mapBuildingShadow: Color(0xFF010B18),
+    mapRoadCasing: Color(0xFF113261),
+    mapRoad: Color(0xFF1A4175),
+    mapHighway: Color(0xFF28558F),
+    mapExpressway: Color(0xFF014BAA),
+    mapExpresswayCasing: Color(0xFF7DA0CA),
+    mapHighwayCenter: Color(0xFF7DA0CA),
+    mapDistrictLabel: Color(0x5CC1E8FF),
     mapCongestionMedium: Color(0xFFFBBF24),
     mapCongestionHigh: Color(0xFFF87171),
-    astarClosedEdge: Color(0xFF818CF8),
-    astarOpenEdge: Color(0xFF22D3EE),
-    astarActiveScanner: Color(0xFFFBBF24),
-    routeRemaining: Color(0xFF38BDF8),
+    astarClosedEdge: Color(0xFF5483B3),
+    astarOpenEdge: Color(0xFF7DA0CA),
+    astarActiveScanner: Color(0xFFC1E8FF),
+    routeRemaining: Color(0xFFC1E8FF),
     routeTraveled: Color(0xFF34D399),
-    routeAlternative: Color(0xFF64748B),
+    routeAlternative: Color(0xFF5483B3),
   );
 
   @override
@@ -342,9 +354,39 @@ extension RidingThemeContext on BuildContext {
       Theme.of(this).extension<RidingPalette>() ?? RidingPalette.light;
 }
 
+/// Skala sudut (border radius) terstruktur agar konsisten di seluruh landing page & komponen.
+class RidingRadius {
+  const RidingRadius._();
+
+  static const double control = 12.0;
+  static const double card = 16.0;
+  static const double hero = 24.0;
+  static const double sheet = 28.0;
+  static const double pill = 999.0;
+}
+
 /// Konfigurasi [ThemeData] Material 3 untuk mode terang dan gelap aplikasi ridingTime.
 class AppTheme {
   const AppTheme._();
+
+  static const List<String> _brandFallback = <String>[
+    'BricolageGrotesque',
+    'Aspekta',
+    'SpaceGrotesk',
+  ];
+
+  static const List<String> _displayFallback = <String>[
+    'Syne',
+    'Aspekta',
+    'Outfit',
+    'SpaceGrotesk',
+  ];
+
+  static const List<String> _bodyFallback = <String>[
+    'Manrope',
+    'PublicSans',
+    'Satoshi',
+  ];
 
   static ThemeData light() => _buildTheme(
     brightness: Brightness.light,
@@ -361,7 +403,7 @@ class AppTheme {
     required RidingPalette palette,
   }) {
     final baseScheme = ColorScheme.fromSeed(
-      seedColor: palette.brandPrimary,
+      seedColor: palette.royalBlue,
       brightness: brightness,
       surface: palette.cardBg,
     );
@@ -369,9 +411,11 @@ class AppTheme {
     return ThemeData(
       useMaterial3: true,
       brightness: brightness,
-      fontFamily: 'Satoshi',
+      fontFamily: 'Outfit',
+      fontFamilyFallback: _bodyFallback,
       colorScheme: baseScheme.copyWith(
         primary: palette.brandPrimary,
+        onPrimary: palette.onBrandPrimary,
         secondary: palette.brandSecondary,
         surface: palette.cardBg,
         error: palette.statusDanger,
@@ -383,71 +427,84 @@ class AppTheme {
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
+          borderRadius: BorderRadius.circular(RidingRadius.card),
         ),
       ),
       textTheme: TextTheme(
         displayLarge: TextStyle(
-          fontFamily: 'SpaceGrotesk',
-          fontSize: 34,
-          fontWeight: FontWeight.w700,
-          letterSpacing: -0.9,
+          fontFamily: 'BricolageGrotesque',
+          fontFamilyFallback: _brandFallback,
+          fontSize: 33,
+          fontWeight: FontWeight.w800,
+          letterSpacing: -0.7,
+          height: 1.08,
           color: palette.textPrimary,
         ),
         headlineMedium: TextStyle(
-          fontFamily: 'SpaceGrotesk',
+          fontFamily: 'BricolageGrotesque',
+          fontFamilyFallback: _brandFallback,
           fontSize: 24,
-          fontWeight: FontWeight.w700,
-          letterSpacing: -0.6,
+          fontWeight: FontWeight.w800,
+          letterSpacing: -0.55,
+          height: 1.14,
           color: palette.textPrimary,
         ),
         headlineSmall: TextStyle(
-          fontFamily: 'SpaceGrotesk',
+          fontFamily: 'BricolageGrotesque',
+          fontFamilyFallback: _displayFallback,
           fontSize: 20,
           fontWeight: FontWeight.w700,
-          letterSpacing: -0.5,
+          letterSpacing: -0.4,
+          height: 1.16,
           color: palette.textPrimary,
         ),
         titleLarge: TextStyle(
-          fontFamily: 'SpaceGrotesk',
-          fontSize: 17.5,
+          fontFamily: 'BricolageGrotesque',
+          fontFamilyFallback: _displayFallback,
+          fontSize: 18,
           fontWeight: FontWeight.w700,
           letterSpacing: -0.35,
           color: palette.textPrimary,
         ),
         titleMedium: TextStyle(
-          fontFamily: 'Satoshi',
+          fontFamily: 'Outfit',
+          fontFamilyFallback: _bodyFallback,
           fontSize: 15,
           fontWeight: FontWeight.w700,
-          letterSpacing: -0.2,
+          letterSpacing: -0.15,
           color: palette.textPrimary,
         ),
         titleSmall: TextStyle(
-          fontFamily: 'Satoshi',
-          fontSize: 13,
+          fontFamily: 'Outfit',
+          fontFamilyFallback: _bodyFallback,
+          fontSize: 13.5,
           fontWeight: FontWeight.w700,
           color: palette.textPrimary,
         ),
         bodyLarge: TextStyle(
-          fontFamily: 'Satoshi',
-          fontSize: 14,
+          fontFamily: 'Outfit',
+          fontFamilyFallback: _bodyFallback,
+          fontSize: 14.5,
           fontWeight: FontWeight.w500,
           color: palette.textPrimary,
         ),
         bodyMedium: TextStyle(
-          fontFamily: 'Satoshi',
+          fontFamily: 'Outfit',
+          fontFamilyFallback: _bodyFallback,
           fontSize: 13,
           fontWeight: FontWeight.w500,
           color: palette.textSecondary,
         ),
         bodySmall: TextStyle(
-          fontFamily: 'Satoshi',
+          fontFamily: 'Outfit',
+          fontFamilyFallback: _bodyFallback,
           fontSize: 11.5,
           fontWeight: FontWeight.w500,
           color: palette.textMuted,
         ),
         labelLarge: TextStyle(
-          fontFamily: 'Satoshi',
+          fontFamily: 'Outfit',
+          fontFamilyFallback: _bodyFallback,
           fontSize: 13.5,
           fontWeight: FontWeight.w700,
           letterSpacing: 0.1,
@@ -459,9 +516,10 @@ class AppTheme {
           color: palette.etaCardBg,
           borderRadius: BorderRadius.circular(8),
         ),
-        textStyle: const TextStyle(
-          fontFamily: 'Satoshi',
-          color: Colors.white,
+        textStyle: TextStyle(
+          fontFamily: 'Outfit',
+          fontFamilyFallback: _bodyFallback,
+          color: palette.etaTextPrimary,
           fontSize: 11.5,
           fontWeight: FontWeight.w500,
         ),
@@ -496,11 +554,11 @@ class GlassSurface extends StatelessWidget {
     final effectiveBlur = isApple ? blurSigma + 10.0 : blurSigma + 4.0;
     final fillColor = isApple
         ? (palette.isDark
-              ? const Color(0x470F172A)
-              : const Color(0x52FFFFFF))
+              ? const Color(0x66052659)
+              : const Color(0x78FFFFFF))
         : (palette.isDark
-              ? const Color(0x6E0F172A)
-              : const Color(0x66FFFFFF));
+              ? const Color(0x88021024)
+              : const Color(0xC8FFFFFF));
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(borderRadius),
@@ -513,8 +571,8 @@ class GlassSurface extends StatelessWidget {
             borderRadius: BorderRadius.circular(borderRadius),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withValues(
-                  alpha: palette.isDark ? 0.30 : 0.08,
+                color: const Color(0xFF021024).withValues(
+                  alpha: palette.isDark ? 0.34 : 0.08,
                 ),
                 blurRadius: 18,
                 offset: const Offset(0, 6),
@@ -529,8 +587,8 @@ class GlassSurface extends StatelessWidget {
 }
 
 /// Kontainer bilah navigasi/bar adaptif:
-/// - **iOS / macOS**: Liquid Glass bernuansa kilau spekular terang, blur dalam (`28`), dan transparansi kaca.
-/// - **Android / Web / Lainnya**: Transparan Blur bersih (`20`) sehingga elemen peta atau kartu di belakang bar membaur lembut.
+/// - **iOS / macOS**: Liquid Glass bernuansa kilau spekular terang, blur dalam (`30`), dan transparansi kaca.
+/// - **Android / Web / Lainnya**: Transparan Blur bersih (`22`) sehingga elemen peta atau kartu di belakang bar membaur lembut.
 class AdaptiveGlassBar extends StatelessWidget {
   const AdaptiveGlassBar({
     super.key,
@@ -552,30 +610,28 @@ class AdaptiveGlassBar extends StatelessWidget {
     final isApple =
         platform == TargetPlatform.iOS || platform == TargetPlatform.macOS;
 
-    // iOS Liquid Glass memakai blur lebih dalam + kilau spekular transparan;
-    // Android mengutamakan frosted transparent blur ringan agar latar terlihat membaur.
     final sigma = isApple ? 30.0 : 22.0;
 
     final List<Color> tintGradient = isApple
         ? (palette.isDark
               ? [
-                  const Color(0x58334155),
-                  const Color(0x340F172A),
-                  const Color(0x4A090D16),
+                  const Color(0x78052659),
+                  const Color(0x52041C3D),
+                  const Color(0x66021024),
                 ]
               : [
-                  const Color(0x56FFFFFF),
-                  const Color(0x28F8FAFC),
-                  const Color(0x42E2E8F0),
+                  const Color(0x90FFFFFF),
+                  const Color(0x62EDF6FF),
+                  const Color(0x78C1E8FF),
                 ])
         : (palette.isDark
               ? [
-                  const Color(0x6E162033),
-                  const Color(0x4E0B1220),
+                  const Color(0xCC052659),
+                  const Color(0xBA021024),
                 ]
               : [
-                  const Color(0x62FFFFFF),
-                  const Color(0x44F1F5F9),
+                  const Color(0xEBFFFFFF),
+                  const Color(0xD6EBF5FD),
                 ]);
 
     return DecoratedBox(
@@ -583,19 +639,12 @@ class AdaptiveGlassBar extends StatelessWidget {
         borderRadius: BorderRadius.circular(borderRadius),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(
+            color: const Color(0xFF021024).withValues(
               alpha: palette.isDark ? 0.44 : (isApple ? 0.10 : 0.12),
             ),
-            blurRadius: isApple ? 30 : 24,
-            spreadRadius: isApple ? 1.5 : 0.5,
+            blurRadius: isApple ? 30 : 28,
+            spreadRadius: isApple ? 1.0 : 0.0,
             offset: const Offset(0, 12),
-          ),
-          BoxShadow(
-            color: palette.brandPrimary.withValues(
-              alpha: palette.isDark ? 0.16 : 0.08,
-            ),
-            blurRadius: 18,
-            offset: const Offset(0, 4),
           ),
         ],
       ),

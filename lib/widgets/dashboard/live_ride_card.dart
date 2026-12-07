@@ -37,7 +37,7 @@ class LiveRideCard extends StatelessWidget {
             result != null && result.found && result.nodePath.length >= 2;
         final phase = controller.phase;
         final destName =
-            controller.selectedWaypoint?.name ?? 'Belum ada tujuan dipilih';
+            controller.selectedWaypoint?.name ?? 'Belum ada Goal State dipilih';
 
         return Column(
           mainAxisSize: MainAxisSize.min,
@@ -61,7 +61,7 @@ class LiveRideCard extends StatelessWidget {
                     : '${_formatClockTime(etaMin)} - ${_formatClockTime(etaMax)}';
 
                 final remainingMinsLabel = !hasValidRoute
-                    ? 'Ketuk tujuan di peta untuk menghitung ETA'
+                    ? 'Ketuk Goal State di peta untuk menghitung ETA'
                     : phase == RidePhase.arrived
                     ? 'Perjalanan selesai · ${result.metrics.totalDistanceKm.toStringAsFixed(2)} km ditempuh'
                     : '~${math.max(1, remMinutes.ceil())} mnt lagi · ${controller.remainingDistanceKm.toStringAsFixed(2)} km tersisa';
@@ -132,13 +132,14 @@ class LiveRideCard extends StatelessWidget {
                                   etaTitle,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontFamily: 'SpaceGrotesk',
-                                    fontSize: isCompact ? 17 : 19,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: -0.5,
-                                    color: palette.etaTextPrimary,
-                                  ),
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .headlineSmall
+                                      ?.copyWith(
+                                        fontFamily: 'BricolageGrotesque',
+                                        fontSize: isCompact ? 17 : 19,
+                                        color: palette.etaTextPrimary,
+                                      ),
                                 ),
                               ],
                             ),
@@ -342,13 +343,13 @@ class _PrimaryRideActionRow extends StatelessWidget {
         if (phase == RidePhase.arrived || phase == RidePhase.paused) ...[
           const SizedBox(width: 8),
           Tooltip(
-            message: 'Kembali ke Hub Awal',
+            message: 'Kembali ke Start State Alun-Alun Serang',
             child: SizedBox(
               height: 48,
               width: 48,
               child: GlowIconButton(
                 icon: Icons.home_rounded,
-                tooltip: 'Kembali ke Hub Awal',
+                tooltip: 'Kembali ke Start State Alun-Alun Serang',
                 onPressed: controller.resetToHub,
                 backgroundColor: palette.cardBg,
                 foregroundColor: palette.textPrimary,

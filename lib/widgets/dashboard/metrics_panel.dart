@@ -41,7 +41,7 @@ class MetricsPanel extends StatelessWidget {
                 : '-- km';
             final distanceSub = metrics != null
                 ? '${metrics.segmentCount} ruas jalan · ~${metrics.estimatedMinutes.round().clamp(1, 999)} mnt'
-                : 'Pilih titik tujuan';
+                : 'Pilih titik Goal State';
 
             final checkedTitle = result == null
                 ? '-- simpang'
@@ -49,7 +49,7 @@ class MetricsPanel extends StatelessWidget {
             final checkedSub = controller.phase == RidePhase.searchingPath
                 ? 'Menelusuri cabang jalan...'
                 : metrics != null
-                ? '$coveragePct% jaringan kota'
+                ? '$coveragePct% jaringan Serang'
                 : 'Menunggu rute';
 
             final durationTitle = result == null
@@ -193,11 +193,9 @@ class _MetricCard extends StatelessWidget {
                   value,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: 'SpaceGrotesk',
+                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                    fontFamily: 'BricolageGrotesque',
                     fontSize: compact ? 15 : 18.5,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.5,
                     color: palette.textPrimary,
                   ),
                 ),

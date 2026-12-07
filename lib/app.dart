@@ -6,9 +6,12 @@ import 'controllers/navigation_controller.dart';
 import 'core/theme/app_theme.dart';
 import 'models/ride_state.dart';
 import 'screens/dashboard_screen.dart';
+import 'screens/history_screen.dart';
 import 'screens/home_screen.dart';
+import 'screens/search_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/splash_screen.dart';
+import 'widgets/common/floating_glass_navbar.dart';
 
 enum _SplashStage { loading, revealing, completed }
 
@@ -42,12 +45,34 @@ class _RidingTimeAppState extends State<RidingTimeApp>
 
   late _SplashStage _splashStage;
   Offset? _irisOrigin;
+  int _lastTabIndex = 0;
+  double _tabSlideDir = 1.0;
+
+  int _tabOrder(AppViewTab tab) {
+    return switch (tab) {
+      AppViewTab.home => 0,
+      AppViewTab.search => 1,
+      AppViewTab.mapDashboard => 2,
+      AppViewTab.history => 3,
+      AppViewTab.settings => 4,
+    };
+  }
+
+  void _trackTabDirection() {
+    final nextIdx = _tabOrder(_controller.currentTab);
+    if (nextIdx != _lastTabIndex) {
+      _tabSlideDir = nextIdx > _lastTabIndex ? 1.0 : -1.0;
+      _lastTabIndex = nextIdx;
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     _ownsController = widget.controller == null;
     _controller = widget.controller ?? NavigationController();
+    _lastTabIndex = _tabOrder(_controller.currentTab);
+    _controller.addListener(_trackTabDirection);
     _splashStage = widget.showSplash
         ? _SplashStage.loading
         : _SplashStage.completed;
@@ -73,6 +98,7 @@ class _RidingTimeAppState extends State<RidingTimeApp>
 
   @override
   void dispose() {
+    _controller.removeListener(_trackTabDirection);
     _revealController.dispose();
     if (_ownsController) {
       _controller.dispose();
@@ -110,8 +136,16 @@ class _RidingTimeAppState extends State<RidingTimeApp>
         key: const ValueKey('home_screen'),
         controller: _controller,
       ),
+      AppViewTab.search => SearchScreen(
+        key: const ValueKey('search_screen'),
+        controller: _controller,
+      ),
       AppViewTab.mapDashboard => DashboardScreen(
         key: const ValueKey('dashboard_screen'),
+        controller: _controller,
+      ),
+      AppViewTab.history => HistoryScreen(
+        key: const ValueKey('history_screen'),
         controller: _controller,
       ),
       AppViewTab.settings => SettingsScreen(
@@ -120,33 +154,47 @@ class _RidingTimeAppState extends State<RidingTimeApp>
       ),
     };
 
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final activeKey = tabScreen.key;
+    final dir = _tabSlideDir;
+    final showBottomNavbar = _controller.currentTab != AppViewTab.mapDashboard;
+
     return KeyedSubtree(
       key: _mainStageKey,
-      child: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 480),
-        switchInCurve: Curves.easeOutCubic,
-        switchOutCurve: Curves.easeInCubic,
-        transitionBuilder: (child, animation) {
-          final slideTween = Tween<Offset>(
-            begin: const Offset(0.0, 0.045),
-            end: Offset.zero,
-          ).animate(animation);
-          final scaleTween = Tween<double>(
-            begin: 0.955,
-            end: 1.0,
-          ).animate(animation);
-          return FadeTransition(
-            opacity: animation,
-            child: SlideTransition(
-              position: slideTween,
-              child: ScaleTransition(
-                scale: scaleTween,
-                child: child,
-              ),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          AnimatedSwitcher(
+            duration: reduceMotion
+                ? Duration.zero
+                : const Duration(milliseconds: 360),
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            transitionBuilder: (child, animation) {
+              if (reduceMotion) return child;
+              final isIncoming = child.key == activeKey;
+              final offsetTween = Tween<Offset>(
+                begin: Offset(isIncoming ? dir * 0.16 : -dir * 0.12, 0.0),
+                end: Offset.zero,
+              ).animate(animation);
+              return FadeTransition(
+                opacity: animation,
+                child: SlideTransition(
+                  position: offsetTween,
+                  child: child,
+                ),
+              );
+            },
+            child: tabScreen,
+          ),
+          if (showBottomNavbar)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: FloatingGlassNavbar(controller: _controller),
             ),
-          );
-        },
-        child: tabScreen,
+        ],
       ),
     );
   }
@@ -243,7 +291,7 @@ class _RidingTimeAppState extends State<RidingTimeApp>
         }
 
         return MaterialApp(
-          title: 'ridingTime — Navigasi Rider & Rute A*',
+          title: 'ridingTime: Navigasi Rider & Rute A*',
           debugShowCheckedModeBanner: false,
           theme: AppTheme.light(),
           darkTheme: AppTheme.dark(),
@@ -298,7 +346,7 @@ class _IrisShockwavePainter extends CustomPainter {
       center,
       radius,
       Paint()
-        ..color = const Color(0xFF84CC16).withValues(alpha: 0.36 * fade)
+        ..color = const Color(0xFF014BAA).withValues(alpha: 0.44 * fade)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 18.0 * (1.0 - progress * 0.45),
     );

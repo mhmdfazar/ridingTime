@@ -1,6 +1,7 @@
+import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// Kategori lokasi titik tujuan di peta kota.
+/// Kategori lokasi titik Goal State di peta Kota & Kabupaten Serang.
 enum WaypointCategory {
   hub,
   transit,
@@ -9,17 +10,20 @@ enum WaypointCategory {
   logistics,
   park,
   campus,
+  school,
+  hospital,
   custom,
 }
 
-/// Tingkat kepadatan jalur di sekitar titik tujuan.
+/// Tingkat kepadatan jalur di sekitar titik Goal State.
 enum TrafficBadge {
   lancar,
   sedang,
   padat,
 }
 
-/// Titik tujuan (waypoint) interaktif yang terhubung ke sebuah simpul jalan pada peta vektor.
+/// Titik Goal State (waypoint) interaktif yang terhubung ke simpul geografis nyata
+/// di wilayah Kota Serang & Kabupaten Serang.
 @immutable
 class Waypoint {
   const Waypoint({
@@ -38,11 +42,11 @@ class Waypoint {
   final String name;
   final String district;
 
-  /// ID simpul [RoadNode] di dalam graf jaringan jalan kota.
+  /// ID simpul [RoadNode] di dalam graf jaringan jalan Serang.
   final String nodeId;
 
-  /// Posisi piksel dunia (world coordinate) pada kanvas peta vektor.
-  final Offset position;
+  /// Koordinat geografis nyata ([LatLng]) pada peta Kota & Kabupaten Serang.
+  final LatLng position;
 
   final WaypointCategory category;
   final TrafficBadge trafficBadge;
@@ -65,6 +69,10 @@ class Waypoint {
         return Icons.park_rounded;
       case WaypointCategory.campus:
         return Icons.school_rounded;
+      case WaypointCategory.school:
+        return Icons.menu_book_rounded;
+      case WaypointCategory.hospital:
+        return Icons.local_hospital_rounded;
       case WaypointCategory.custom:
         return Icons.push_pin_rounded;
     }
@@ -73,19 +81,23 @@ class Waypoint {
   String get categoryLabel {
     switch (category) {
       case WaypointCategory.hub:
-        return 'Hub';
+        return 'Pusat';
       case WaypointCategory.transit:
         return 'Transit';
       case WaypointCategory.commercial:
         return 'Niaga';
       case WaypointCategory.business:
-        return 'Bisnis';
+        return 'Pemerintahan';
       case WaypointCategory.logistics:
-        return 'Logistik';
+        return 'Industri';
       case WaypointCategory.park:
-        return 'Taman';
+        return 'Wisata';
       case WaypointCategory.campus:
         return 'Kampus';
+      case WaypointCategory.school:
+        return 'Sekolah';
+      case WaypointCategory.hospital:
+        return 'Kesehatan';
       case WaypointCategory.custom:
         return 'Kustom';
     }

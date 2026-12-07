@@ -1,25 +1,34 @@
 import 'package:flutter/foundation.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:riding_time/app.dart';
 import 'package:riding_time/controllers/navigation_controller.dart';
 import 'package:riding_time/core/theme/app_theme.dart';
 import 'package:riding_time/models/ride_state.dart';
+import 'package:riding_time/models/road_network.dart';
+import 'package:riding_time/models/waypoint.dart';
+import 'package:riding_time/screens/history_screen.dart';
+import 'package:riding_time/screens/search_screen.dart';
 import 'package:riding_time/screens/settings_screen.dart';
 import 'package:riding_time/screens/splash_screen.dart';
+import 'package:riding_time/services/history_storage.dart';
 import 'package:riding_time/widgets/common/animated_theme_toggle.dart';
 import 'package:riding_time/widgets/common/floating_glass_navbar.dart';
 import 'package:riding_time/widgets/common/glow_button.dart';
+import 'package:riding_time/widgets/dashboard/astar_explanation_sheet.dart';
+import 'package:riding_time/widgets/dashboard/astar_formula_panel.dart';
+import 'package:riding_time/widgets/dashboard/waypoint_list_panel.dart';
 import 'package:riding_time/widgets/map/road_map_canvas.dart';
 
 void main() {
   testWidgets(
-    'ridingTime animates splash intro, Home screen, choreographed transition, real-time map & viewports',
+    'ridingTime runs real FlutterMap bounded to Kota & Kab. Serang, Goal State UI, interactive A* explanation modal, rider simulation & viewports',
     (WidgetTester tester) async {
-      final controller = NavigationController();
+      final controller = NavigationController(storage: HistoryStorage.memory());
       addTearDown(controller.dispose);
 
-      // 1. Desktop viewport (1440 x 900) - mulai dari Splash Intro Animasi -> Beranda
+      // 1. Desktop viewport (1440 x 900) - Splash Intro -> Iris Reveal -> Beranda
       tester.view.physicalSize = const Size(1440, 900);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -31,110 +40,152 @@ void main() {
       expect(find.byType(SplashIntroScreen), findsOneWidget);
       expect(find.text('ridingTime'), findsOneWidget);
 
-      // Tunggu animasi loading splash (1350ms) selesai -> memicu Circular Iris Reveal (780ms).
       await tester.pump(const Duration(milliseconds: 1200));
       await tester.pump(const Duration(milliseconds: 240));
       expect(find.byType(ClipPath), findsWidgets);
-      expect(find.text('NAVIGASI RUTE TERCEPAT'), findsOneWidget);
+      expect(find.text('Mau riding kemana hari ini?'), findsOneWidget);
 
-      // Tunggu Circular Iris Reveal & animasi bertahap masuk Beranda selesai.
       await tester.pump(const Duration(milliseconds: 620));
       await tester.pump(const Duration(milliseconds: 600));
 
       expect(find.byType(SplashIntroScreen), findsNothing);
       expect(find.byType(FloatingGlassNavbar), findsOneWidget);
       expect(find.byType(AnimatedThemeToggleButton), findsOneWidget);
-      expect(find.byIcon(Icons.notifications_none_rounded), findsOneWidget);
-      expect(find.text('NAVIGASI RUTE TERCEPAT'), findsOneWidget);
+      expect(find.text('Mau riding kemana hari ini?'), findsOneWidget);
       expect(find.text('Buka Peta Navigasi'), findsOneWidget);
-      expect(find.byType(GlowActionButton), findsWidgets);
-      expect(find.text('Kategori Tujuan'), findsOneWidget);
-      expect(find.text('Destinasi Populer'), findsOneWidget);
-      expect(find.text('Settings'), findsOneWidget);
+      expect(find.text('Graf Rute A*'), findsOneWidget);
+      expect(find.text('Penjelasan A*'), findsOneWidget);
+      expect(find.text('Kategori Goal State'), findsOneWidget);
+      expect(find.text('Goal State Populer Serang'), findsOneWidget);
 
-      // Uji tombol lonceng Notifikasi di kanan atas Beranda.
-      await tester.tap(find.byIcon(Icons.notifications_none_rounded));
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('Notifikasi Lalu Lintas & Rute'), findsOneWidget);
-      await tester.tapAt(const Offset(40, 40));
-      await tester.pump(const Duration(milliseconds: 300));
+      // Uji modal interaktif Penjelasan A* dari Beranda.
+      await tester.tap(find.text('Penjelasan A*'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(AStarExplanationSheetBody), findsOneWidget);
+      expect(find.text('Penjelasan Algoritma A* & Goal State'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Alun-Alun → Kramatwatu'),
+        220,
+        scrollable: find.descendant(
+          of: find.byType(AStarExplanationSheetBody),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tester.ensureVisible(find.text('Alun-Alun → Kramatwatu'));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('Alun-Alun → Kramatwatu'), findsOneWidget);
+      await tester.tap(find.text('Alun-Alun → Kramatwatu'));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(controller.selectedWaypoint?.name, 'Kramatwatu');
+      await tester.tap(find.byTooltip('Tutup'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
 
-      // Uji menu Settings pada floating blurred navbar + toggle logo mode gelap animatif.
+      // Uji tab Cari (SearchScreen) dengan Goal State wilayah Serang.
+      await tester.tap(find.text('Cari'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 550));
+      expect(controller.currentTab, AppViewTab.search);
+      expect(find.byType(SearchScreen), findsOneWidget);
+      expect(find.text('Cari Goal State'), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField), 'Ciruas');
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('Ciruas'), findsWidgets);
+
+      await tester.tap(find.byTooltip('Simpan Rute').first);
+      await tester.pump(const Duration(milliseconds: 150));
+
+      // Uji tab Riwayat (HistoryScreen).
+      await tester.tap(find.text('Riwayat'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 550));
+      expect(controller.currentTab, AppViewTab.history);
+      expect(find.byType(HistoryScreen), findsOneWidget);
+      expect(find.text('Riwayat Perjalanan'), findsOneWidget);
+
+      // Uji tab Settings + toggle tema + mode bersih hambatan jalan.
       await tester.tap(find.text('Settings'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 550));
-      await tester.pump(const Duration(milliseconds: 700));
+      await tester.pump(const Duration(milliseconds: 600));
       expect(controller.currentTab, AppViewTab.settings);
       expect(find.byType(SettingsScreen), findsOneWidget);
-      expect(find.byType(AnimatedThemeToggleButton), findsWidgets);
-      expect(find.text('Pengaturan ridingTime'), findsOneWidget);
+      expect(find.text('Pengaturan'), findsOneWidget);
 
-      await tester.tap(find.byIcon(Icons.dark_mode_rounded).first);
-      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.text('Tema Tampilan'));
+      await tester.pump(const Duration(milliseconds: 450));
       expect(controller.isDarkMode, isTrue);
 
-      await tester.tap(find.byIcon(Icons.light_mode_rounded).first);
-      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.text('Tema Tampilan'));
+      await tester.pump(const Duration(milliseconds: 450));
       expect(controller.isDarkMode, isFalse);
 
-      // Kembali ke Beranda dan pastikan animasi masuk Home muncul lancar.
+      await tester.ensureVisible(find.text('Hambatan Jalan'));
+      await tester.pump();
+      await tester.tap(find.text('Hambatan Jalan'));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(controller.isNoObstaclesMode, isTrue);
+      expect(
+        controller.map.edges.every((e) => e.traffic == RoadTraffic.lancar),
+        isTrue,
+      );
+      await tester.tap(find.text('Hambatan Jalan'));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(controller.isNoObstaclesMode, isFalse);
+
+      // Kembali ke Beranda lalu buka Peta Serang (FlutterMap asli).
       await tester.tap(find.text('Beranda'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 550));
-      await tester.pump(const Duration(milliseconds: 1200));
-      expect(controller.currentTab, AppViewTab.home);
-      expect(find.text('NAVIGASI RUTE TERCEPAT'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 900));
 
-      // Uji filter kategori di tampilan awal.
-      await tester.tap(find.text('Transit').first);
-      await tester.pump(const Duration(milliseconds: 120));
-      expect(controller.homeCategoryFilter, isNotNull);
-
-      // Ketuk tombol glow "Buka Peta Navigasi" untuk transisi animatif ke Dashboard Peta A*.
       await tester.tap(find.text('Buka Peta Navigasi'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 550));
 
       expect(controller.currentTab, AppViewTab.mapDashboard);
       expect(find.byType(RoadMapCanvas), findsOneWidget);
-      expect(find.text('Perjalanan Aktif'), findsOneWidget);
-      expect(find.text('Total Jarak'), findsWidgets);
-      expect(find.text('Status Sistem'), findsOneWidget);
-      expect(find.text('Jalur yang Dicek'), findsOneWidget);
-      expect(find.text('Durasi Pencarian'), findsOneWidget);
+      expect(find.byType(FlutterMap), findsOneWidget);
+      expect(find.byType(TileLayer), findsOneWidget);
+      expect(find.byType(AStarFormulaSummaryCard), findsOneWidget);
+      expect(find.text('Rumus Penyelesaian A*'), findsOneWidget);
+      expect(find.text('Daftar Goal State Serang'), findsOneWidget);
       expect(find.text('Mulai Perjalanan'), findsOneWidget);
 
-      // Tunggu animasi penelusuran garis A* selesai -> routeReady & HUD turn-by-turn tampil.
-      await tester.pump(const Duration(milliseconds: 1600));
+      // Verifikasi default hambatan jalan nonaktif saat pertama dibuka (0 blokade).
+      expect(
+        controller.map.edges.every((e) => e.traffic == RoadTraffic.lancar),
+        isTrue,
+      );
+
+      // Verifikasi TileLayer Light Mode menggunakan OpenStreetMap detail (tanpa watermark & tanpa overlay buram).
+      final tileLayer = tester.widget<TileLayer>(find.byType(TileLayer));
+      expect(
+        tileLayer.urlTemplate,
+        'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+      );
+      expect(
+        tileLayer.fallbackUrl,
+        'https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
+      );
+      expect(tileLayer.tileBuilder, isNull);
+
+      // Pastikan pencarian A* selesai ke routeReady.
+      await tester.pump(const Duration(milliseconds: 5800));
       expect(controller.phase, RidePhase.routeReady);
       expect(controller.activeResult?.found, isTrue);
-      expect(controller.currentTurnInstruction, isNotNull);
 
-      // Uji geser-geser (pan) pada kanvas peta luas.
-      await tester.drag(find.byType(RoadMapCanvas), const Offset(-140, -90));
-      await tester.pump(const Duration(milliseconds: 100));
-
-      // Pilih waypoint dari panel daftar lalu jalankan animasi perjalanan rider.
-      await tester.tap(find.text('Stasiun Gambir').first);
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(controller.selectedWaypoint?.name, 'Stasiun Gambir');
-      expect(controller.phase, RidePhase.searchingPath);
+      // Pilih Goal State Terminal Pakupatan lalu jalankan simulasi rider.
+      await tester.tap(find.text('Terminal Pakupatan').first);
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(controller.selectedWaypoint?.name, 'Terminal Pakupatan');
 
       await tester.tap(find.text('Mulai Perjalanan'));
       await tester.pump(const Duration(milliseconds: 120));
       expect(controller.phase, RidePhase.riding);
-      expect(controller.isFollowingRider, isTrue);
       expect(find.text('LIVE'), findsOneWidget);
-
-      // Geser peta saat riding -> mode auto-follow jeda & tombol "Pusatkan Rider" muncul.
-      await tester.drag(find.byType(RoadMapCanvas), const Offset(-90, -60));
-      await tester.pump(const Duration(milliseconds: 260));
-      expect(controller.isFollowingRider, isFalse);
-      expect(find.text('Pusatkan Rider'), findsOneWidget);
-
-      await tester.tap(find.text('Pusatkan Rider'));
-      await tester.pump(const Duration(milliseconds: 260));
-      expect(controller.isFollowingRider, isTrue);
 
       await tester.tap(find.text('Jeda Perjalanan'));
       await tester.pump(const Duration(milliseconds: 100));
@@ -147,47 +198,103 @@ void main() {
       await tester.pump(const Duration(seconds: 15));
       expect(controller.phase, RidePhase.arrived);
       expect(controller.completedRidesCount, 1);
-      expect(controller.cumulativeDistanceKm, greaterThan(0));
 
-      // Uji toggle mode gelap di Dashboard dengan logo berputar animatif.
-      await tester.tap(find.byIcon(Icons.dark_mode_rounded).first);
-      await tester.pump(const Duration(milliseconds: 520));
-      expect(controller.isDarkMode, isTrue);
+      // Verifikasi mode Graf A* setelah Tiba di Goal State.
+      await tester.tap(find.text('Graf A*'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(controller.mapViewMode, MapViewMode.astarGraphUO);
+      expect(find.byType(DynamicAStarGraphDashboard), findsOneWidget);
+      expect(controller.activeDynamicGraph.pages.length, greaterThan(1));
+      expect(controller.activeDynamicGraph.optimalF, greaterThan(0));
+
+      // Ganti ke Goal State jauh (Pantai Anyer) dari strip waypoint.
+      controller.resetToHub();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.scrollUntilVisible(
+        find.text('Pantai Anyer'),
+        220,
+        scrollable: find.descendant(
+          of: find.byType(WaypointQuickStrip),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      await tester.tap(find.text('Pantai Anyer').first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(controller.selectedWaypoint?.name, 'Pantai Anyer');
+      expect(controller.activeDynamicGraph.pages.length, greaterThan(2));
+
+      // Kembali ke Peta Serang.
+      await tester.tap(find.text('Peta Serang'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(controller.mapViewMode, MapViewMode.cityMap);
+
+      // Verifikasi sinkronisasi Dark Mode TileLayer (CartoDB Dark Matter retina @2x).
+      controller.toggleThemeMode();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      final darkTileLayer = tester.widget<TileLayer>(find.byType(TileLayer));
+      expect(
+        darkTileLayer.urlTemplate,
+        'https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png',
+      );
+      controller.toggleThemeMode();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
 
       // 2. Tablet viewport (900 x 800)
       tester.view.physicalSize = const Size(900, 800);
       await tester.pump(const Duration(milliseconds: 200));
-      expect(find.byType(RoadMapCanvas), findsOneWidget);
+      expect(find.byType(FlutterMap), findsOneWidget);
 
-      // 3. Mobile portrait viewport (390 x 844) - cek Dashboard & kembali ke Beranda
+      // 3. Mobile portrait viewport (390 x 844) + DraggableScrollableSheet
       tester.view.physicalSize = const Size(390, 844);
-      await tester.pump(const Duration(milliseconds: 200));
-      expect(find.text('Estimasi Kedatangan'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.byType(DraggableScrollableSheet), findsOneWidget);
+      expect(find.byType(FlutterMap), findsOneWidget);
+
+      // Uji tombol Lihat Wilayah Serang + geser pada peta mobile.
+      await tester.tap(find.byTooltip('Lihat Wilayah Serang'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 520));
+      await tester.drag(find.byType(FlutterMap), const Offset(0, -100));
+      await tester.pump(const Duration(milliseconds: 120));
 
       await tester.tap(find.byIcon(Icons.arrow_back_rounded));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 550));
-      await tester.pump(const Duration(milliseconds: 1200));
+      await tester.pump(const Duration(milliseconds: 1000));
       expect(controller.currentTab, AppViewTab.home);
-      expect(find.text('NAVIGASI RUTE TERCEPAT'), findsOneWidget);
 
-      // 4. Mobile landscape / short viewport (640 x 480)
-      tester.view.physicalSize = const Size(640, 480);
-      await tester.pump(const Duration(milliseconds: 200));
-      expect(find.text('NAVIGASI RUTE TERCEPAT'), findsOneWidget);
-
-      controller.setTab(AppViewTab.mapDashboard);
+      // Uji hapus riwayat per-item dan hapus semua pada HistoryScreen.
+      await tester.tap(find.text('Riwayat'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 550));
-      expect(find.byType(RoadMapCanvas), findsOneWidget);
-      expect(find.byType(AdaptiveGlassBar), findsOneWidget);
+      final beforeDeleteCount = controller.history.length;
+      expect(beforeDeleteCount, greaterThan(0));
+
+      await tester.tap(find.byTooltip('Hapus Riwayat').first);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(controller.history.length, beforeDeleteCount - 1);
+      expect(find.text('Urungkan'), findsOneWidget);
+
+      await tester.tap(find.text('Hapus'));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('Hapus Riwayat Penjelajahan?'), findsOneWidget);
+      await tester.tap(find.text('Hapus Semua'));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(controller.history, isEmpty);
+      expect(find.text('Belum ada riwayat penjelajahan'), findsOneWidget);
+      expect(find.byType(GlowActionButton), findsWidgets);
     },
   );
 
   testWidgets(
     'AdaptiveGlassBar applies iOS Liquid Glass and Android transparent blur per platform',
     (WidgetTester tester) async {
-      final controller = NavigationController();
+      final controller = NavigationController(storage: HistoryStorage.memory());
       addTearDown(controller.dispose);
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
 
@@ -206,6 +313,65 @@ void main() {
       await tester.pump(const Duration(milliseconds: 250));
       expect(find.byType(AdaptiveGlassBar), findsOneWidget);
       expect(find.byType(BackdropFilter), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'Narrow mobile (360x780 @ 1.5x text scale) renders Home, Search, History, Settings, and dynamic Graf A* without overflow',
+    (WidgetTester tester) async {
+      final controller = NavigationController(storage: HistoryStorage.memory());
+      addTearDown(controller.dispose);
+
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1.0;
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+      await tester.pumpWidget(
+        RidingTimeApp(controller: controller, showSplash: false),
+      );
+      await tester.pump(const Duration(milliseconds: 950));
+
+      // Buka quick origin sheet & tutup.
+      await tester.tap(find.text('Lokasi Rider'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.text('Pilih Goal State Cepat'), findsOneWidget);
+      await tester.tap(find.byTooltip('Tutup'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      // Uji empty state kategori & tombol pemulihan.
+      controller.setHomeCategoryFilter(WaypointCategory.custom);
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(
+        find.text('Belum ada Goal State pada kategori ini.'),
+        findsOneWidget,
+      );
+
+      await tester.ensureVisible(find.text('Tampilkan Semua').last);
+      await tester.pump();
+      await tester.tap(find.text('Tampilkan Semua').last);
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(controller.homeCategoryFilter, isNull);
+
+      for (final tab in [
+        AppViewTab.search,
+        AppViewTab.history,
+        AppViewTab.settings,
+      ]) {
+        controller.setTab(tab);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 550));
+        expect(find.byType(FloatingGlassNavbar), findsOneWidget);
+      }
+
+      controller.openAStarUOGraph();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(DynamicAStarGraphDashboard), findsOneWidget);
     },
   );
 }

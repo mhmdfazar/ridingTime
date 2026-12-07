@@ -48,8 +48,6 @@ class TopStatusBar extends StatelessWidget {
                     Expanded(
                       child: _BrandLogo(palette: palette, compact: true),
                     ),
-                    const SizedBox(width: 8),
-                    _SpeedSelector(controller: controller, compact: true),
                     const SizedBox(width: 6),
                     _HeaderIconButton(
                       tooltip: 'Acak Peta & Lalu Lintas',
@@ -65,7 +63,21 @@ class TopStatusBar extends StatelessWidget {
                     ),
                   ],
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _MapModeTogglePill(
+                        controller: controller,
+                        compact: true,
+                        expandSegments: true,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    _SpeedSelector(controller: controller, compact: true),
+                  ],
+                ),
+                const SizedBox(height: 8),
                 ValueListenableBuilder<double>(
                   valueListenable: controller.rideProgress,
                   builder: (context, _, _) {
@@ -112,7 +124,7 @@ class TopStatusBar extends StatelessWidget {
         return _GlassTopBarShell(
           compact: false,
           height: 68,
-          padding: EdgeInsets.symmetric(horizontal: isMedium ? 14 : 18),
+          padding: EdgeInsets.symmetric(horizontal: isMedium ? 12 : 16),
           child: Row(
             children: [
               _HeaderIconButton(
@@ -120,9 +132,9 @@ class TopStatusBar extends StatelessWidget {
                 icon: Icons.home_rounded,
                 onPressed: () => controller.setTab(AppViewTab.home),
               ),
-              SizedBox(width: isMedium ? 10 : 12),
+              SizedBox(width: isMedium ? 8 : 10),
               _BrandLogo(palette: palette, compact: isMedium),
-              SizedBox(width: isMedium ? 12 : 20),
+              SizedBox(width: isMedium ? 8 : 14),
               Expanded(
                 child: ValueListenableBuilder<double>(
                   valueListenable: controller.rideProgress,
@@ -139,14 +151,14 @@ class TopStatusBar extends StatelessWidget {
                                 ? palette.statusSuccess
                                 : palette.textMuted,
                           ),
-                          const SizedBox(width: 10),
+                          const SizedBox(width: 8),
                           _StatPill(
                             label: 'Total Jarak',
                             value:
                                 '${controller.cumulativeDistanceKm.toStringAsFixed(2)} km',
                             dotColor: palette.brandSecondary,
                           ),
-                          const SizedBox(width: 10),
+                          const SizedBox(width: 8),
                           _StatPill(
                             label: 'Status Sistem',
                             value: controller.systemStatusLabel,
@@ -158,50 +170,58 @@ class TopStatusBar extends StatelessWidget {
                   },
                 ),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 8),
+              _MapModeTogglePill(controller: controller, compact: isMedium),
+              const SizedBox(width: 8),
               _SpeedSelector(controller: controller, compact: isMedium),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               if (!isMedium) ...[
                 _ActionPillButton(
                   icon: Icons.restart_alt_rounded,
-                  label: 'Reset Hub',
+                  label: 'Reset',
                   onPressed: controller.resetToHub,
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
+                GlowActionButton(
+                  label: 'Acak Peta',
+                  icon: Icons.shuffle_rounded,
+                  backgroundColor: palette.brandPrimary,
+                  foregroundColor: Colors.white,
+                  glowColor: palette.brandPrimary,
+                  borderRadius: const BorderRadius.all(Radius.circular(11)),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 9,
+                  ),
+                  textStyle: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  iconSize: 16,
+                  onPressed: controller.regenerateMap,
+                ),
+                const SizedBox(width: 6),
               ] else ...[
                 _HeaderIconButton(
                   tooltip: 'Reset Posisi ke Hub Awal',
                   icon: Icons.restart_alt_rounded,
                   onPressed: controller.resetToHub,
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
+                _HeaderIconButton(
+                  tooltip: 'Acak Peta & Lalu Lintas',
+                  icon: Icons.shuffle_rounded,
+                  onPressed: controller.regenerateMap,
+                ),
+                const SizedBox(width: 6),
               ],
-              GlowActionButton(
-                label: isMedium ? 'Acak' : 'Acak Peta',
-                icon: Icons.shuffle_rounded,
-                backgroundColor: palette.brandPrimary,
-                foregroundColor: Colors.white,
-                glowColor: palette.brandPrimary,
-                borderRadius: const BorderRadius.all(Radius.circular(11)),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
-                ),
-                textStyle: const TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                ),
-                iconSize: 17,
-                onPressed: controller.regenerateMap,
-              ),
-              const SizedBox(width: 8),
               AnimatedThemeToggleButton(
                 isDarkMode: controller.isDarkMode,
                 onToggle: controller.toggleThemeMode,
                 size: 36,
                 iconSize: 18,
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
               _HeaderIconButton(
                 tooltip: 'Settings & Pengaturan',
                 icon: Icons.settings_rounded,
@@ -293,9 +313,9 @@ class _BrandLogo extends StatelessWidget {
               ),
             ],
           ),
-          child: const Icon(
+          child: Icon(
             Icons.two_wheeler_rounded,
-            color: Colors.white,
+            color: palette.onBrandPrimary,
             size: 20,
           ),
         ),
@@ -314,10 +334,11 @@ class _BrandLogo extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontFamily: 'SpaceGrotesk',
-                        fontSize: compact ? 16 : 19,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.6,
+                        fontFamily: 'Syne',
+                        fontFamilyFallback: const ['BricolageGrotesque', 'Outfit'],
+                        fontSize: compact ? 15.5 : 18.5,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.45,
                         color: palette.textPrimary,
                       ),
                     ),
@@ -348,7 +369,7 @@ class _BrandLogo extends StatelessWidget {
               ),
               if (!compact)
                 Text(
-                  'Pusat Kendali Navigasi & Simulasi Rute',
+                  'Peta Kota & Kab. Serang · Navigasi A*',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -437,6 +458,91 @@ class _StatPill extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _MapModeTogglePill extends StatelessWidget {
+  const _MapModeTogglePill({
+    required this.controller,
+    required this.compact,
+    this.expandSegments = false,
+  });
+
+  final NavigationController controller;
+  final bool compact;
+  final bool expandSegments;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final isGraph = controller.mapViewMode == MapViewMode.astarGraphUO;
+
+    final citySegment = _ModeSegment(
+      label: (compact && !expandSegments) ? 'Peta' : 'Peta Serang',
+      selected: !isGraph,
+      onTap: () => controller.setMapViewMode(MapViewMode.cityMap),
+    );
+    final graphSegment = _ModeSegment(
+      label: (compact && !expandSegments) ? 'Graf' : 'Graf A*',
+      selected: isGraph,
+      onTap: () => controller.setMapViewMode(MapViewMode.astarGraphUO),
+    );
+
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: palette.cardAltBg,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        mainAxisSize: expandSegments ? MainAxisSize.max : MainAxisSize.min,
+        children: expandSegments
+            ? [
+                Expanded(child: citySegment),
+                Expanded(child: graphSegment),
+              ]
+            : [citySegment, graphSegment],
+      ),
+    );
+  }
+}
+
+class _ModeSegment extends StatelessWidget {
+  const _ModeSegment({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: selected ? palette.brandPrimary : Colors.transparent,
+          borderRadius: BorderRadius.circular(7),
+        ),
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            color: selected ? palette.onBrandPrimary : palette.textSecondary,
+          ),
+        ),
       ),
     );
   }

@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../controllers/navigation_controller.dart';
 import '../core/theme/app_theme.dart';
+import '../models/ride_state.dart';
+import '../widgets/dashboard/astar_formula_panel.dart';
 import '../widgets/dashboard/live_ride_card.dart';
 import '../widgets/dashboard/metrics_panel.dart';
 import '../widgets/dashboard/route_status_stepper.dart';
@@ -10,9 +12,8 @@ import '../widgets/dashboard/waypoint_list_panel.dart';
 import '../widgets/map/road_map_canvas.dart';
 
 /// Halaman utama dashboard navigasi interaktif dan simulasi rute A* ridingTime.
-///
-/// Menyesuaikan tata letak secara otomatis untuk layar seluler, tablet, dan desktop,
-/// dengan animasi masuk koreografis serta kanvas peta vektor garis luas.
+/// Mendukung dua mode terintegrasi: Peta Kota Jakarta (pencarian A* diperlambat
+/// + rumus f=g+h) dan Graf Penyelesaian A* (Titik U -> Titik O, 15 langkah).
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({
     super.key,
@@ -67,45 +68,67 @@ class _DashboardScreenState extends State<DashboardScreen>
     return Scaffold(
       backgroundColor: palette.canvasBg,
       body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final width = constraints.maxWidth;
-            final height = constraints.maxHeight;
-            final isCompact = width < 720;
-            final isMedium = width >= 720 && width < 1140;
+        child: AnimatedBuilder(
+          animation: controller,
+          builder: (context, _) {
+            return LayoutBuilder(
+              builder: (context, constraints) {
+                final width = constraints.maxWidth;
+                final height = constraints.maxHeight;
+                final isCompact = width < 720;
+                final isMedium = width >= 720 && width < 1140;
+                final isGraphMode =
+                    controller.mapViewMode == MapViewMode.astarGraphUO;
 
-            return Stack(
-              children: [
-                Positioned.fill(
-                  child: FadeTransition(
-                    opacity: _bodyFade,
-                    child: SlideTransition(
-                      position: _bodySlide,
-                      child: isCompact
-                          ? _MobileLayout(
-                              controller: controller,
-                              availableHeight: height,
-                            )
-                          : isMedium
-                          ? _TabletLayout(controller: controller)
-                          : _DesktopLayout(controller: controller),
+                final Widget mainBody = isGraphMode
+                    ? DynamicAStarGraphDashboard(
+                        key: const ValueKey('dynamic_astar_graph_mode'),
+                        controller: controller,
+                        isCompact: isCompact,
+                        isMedium: isMedium,
+                      )
+                    : KeyedSubtree(
+                        key: const ValueKey('city_map_mode'),
+                        child: isCompact
+                            ? _MobileLayout(
+                                controller: controller,
+                                availableHeight: height,
+                              )
+                            : isMedium
+                            ? _TabletLayout(controller: controller)
+                            : _DesktopLayout(controller: controller),
+                      );
+
+                return Stack(
+                  children: [
+                    Positioned.fill(
+                      child: FadeTransition(
+                        opacity: _bodyFade,
+                        child: SlideTransition(
+                          position: _bodySlide,
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 280),
+                            child: mainBody,
+                          ),
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-                Positioned(
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  child: FadeTransition(
-                    opacity: _entranceController,
-                    child: TopStatusBar(
-                      controller: controller,
-                      isCompact: isCompact,
-                      isMedium: isMedium,
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      child: FadeTransition(
+                        opacity: _entranceController,
+                        child: TopStatusBar(
+                          controller: controller,
+                          isCompact: isCompact,
+                          isMedium: isMedium,
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-              ],
+                  ],
+                );
+              },
             );
           },
         ),
@@ -152,11 +175,15 @@ class _DesktopLayout extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(top: 78),
             child: SizedBox(
-              width: 342,
+              width: 346,
               child: SingleChildScrollView(
                 child: Column(
                   children: [
                     LiveRideCard(controller: controller),
+                    if (controller.showFormulaPanel) ...[
+                      const SizedBox(height: 12),
+                      AStarFormulaSummaryCard(controller: controller),
+                    ],
                     const SizedBox(height: 12),
                     RouteStatusStepper(controller: controller),
                   ],
@@ -202,11 +229,18 @@ class _TabletLayout extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(top: 78),
             child: SizedBox(
-              width: 312,
+              width: 316,
               child: SingleChildScrollView(
                 child: Column(
                   children: [
                     LiveRideCard(controller: controller),
+                    if (controller.showFormulaPanel) ...[
+                      const SizedBox(height: 12),
+                      AStarFormulaSummaryCard(
+                        controller: controller,
+                        isCompact: true,
+                      ),
+                    ],
                     const SizedBox(height: 12),
                     RouteStatusStepper(controller: controller),
                   ],
@@ -231,59 +265,90 @@ class _MobileLayout extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = context.palette;
     final bool shortViewport = availableHeight < 560;
+    final double minFraction = shortViewport ? 0.18 : 0.13;
+    final double initialFraction = shortViewport ? 0.36 : 0.34;
+    final double bottomLegendInset = (availableHeight * minFraction)
+        .clamp(78.0, 128.0);
 
-    if (shortViewport) {
-      return SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(12, 126, 12, 14),
-        child: Column(
-          children: [
-            SizedBox(
-              height: 290,
-              child: RoadMapCanvas(controller: controller, isCompact: true),
-            ),
-            const SizedBox(height: 10),
-            WaypointQuickStrip(controller: controller),
-            const SizedBox(height: 10),
-            LiveRideCard(controller: controller, isCompact: true),
-            const SizedBox(height: 10),
-            MetricsPanel(controller: controller, isCompact: true),
-            const SizedBox(height: 10),
-            RouteStatusStepper(controller: controller),
-          ],
-        ),
-      );
-    }
-
-    return Column(
+    return Stack(
       children: [
-        Expanded(
-          flex: 54,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
-            child: RoadMapCanvas(
-              controller: controller,
-              isCompact: true,
-              topOverlayInset: 116,
-            ),
+        // Peta Kota Full-Screen & Lega dari tepi ke tepi di layar mobile
+        Positioned.fill(
+          child: RoadMapCanvas(
+            controller: controller,
+            isCompact: true,
+            fullBleed: true,
+            topOverlayInset: 174,
+            bottomOverlayInset: bottomLegendInset,
           ),
         ),
-        Expanded(
-          flex: 46,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(12, 2, 12, 16),
-            child: Column(
-              children: [
-                WaypointQuickStrip(controller: controller),
-                const SizedBox(height: 10),
-                LiveRideCard(controller: controller, isCompact: true),
-                const SizedBox(height: 10),
-                MetricsPanel(controller: controller, isCompact: true),
-                const SizedBox(height: 10),
-                RouteStatusStepper(controller: controller),
-              ],
-            ),
-          ),
+        // Panel Bawah yang Dapat Digeser ke Bawah & ke Atas (Draggable Sheet)
+        DraggableScrollableSheet(
+          initialChildSize: initialFraction,
+          minChildSize: minFraction,
+          maxChildSize: 0.85,
+          snap: true,
+          snapSizes: [minFraction, initialFraction, 0.85],
+          builder: (context, scrollController) {
+            return Container(
+              decoration: BoxDecoration(
+                color: palette.canvasBg,
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(26),
+                ),
+                border: Border(
+                  top: BorderSide(
+                    color: palette.cardBorder.withValues(alpha: 0.85),
+                    width: 1.0,
+                  ),
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(
+                      alpha: palette.isDark ? 0.44 : 0.14,
+                    ),
+                    blurRadius: 24,
+                    offset: const Offset(0, -6),
+                  ),
+                ],
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: ListView(
+                controller: scrollController,
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 22),
+                children: [
+                  // Pegangan geser (drag handle) + petunjuk singkat
+                  Center(
+                    child: Container(
+                      width: 44,
+                      height: 5,
+                      margin: const EdgeInsets.only(bottom: 8),
+                      decoration: BoxDecoration(
+                        color: palette.textMuted.withValues(alpha: 0.38),
+                        borderRadius: BorderRadius.circular(RidingRadius.pill),
+                      ),
+                    ),
+                  ),
+                  WaypointQuickStrip(controller: controller),
+                  const SizedBox(height: 10),
+                  LiveRideCard(controller: controller, isCompact: true),
+                  if (controller.showFormulaPanel) ...[
+                    const SizedBox(height: 10),
+                    AStarFormulaSummaryCard(
+                      controller: controller,
+                      isCompact: true,
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  MetricsPanel(controller: controller, isCompact: true),
+                  const SizedBox(height: 10),
+                  RouteStatusStepper(controller: controller),
+                ],
+              ),
+            );
+          },
         ),
       ],
     );
