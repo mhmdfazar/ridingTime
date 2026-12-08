@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/road_network.dart';
 import '../models/waypoint.dart';
+import 'serang_osm_graph_data.dart';
 
 /// Hasil generasi graf jaringan jalan geografis nyata wilayah Kota Serang & Kabupaten Serang.
 class GeneratedRoadScenario {
@@ -17,1564 +18,96 @@ class GeneratedRoadScenario {
   final List<Waypoint> waypoints;
 }
 
-/// Generator jaringan jalan raya nyata khusus wilayah **Kota Serang & Kabupaten Serang**
-/// dengan koordinat geografis [LatLng] di dalam batas [SerangGeoBounds]
+/// Generator jaringan jalan raya **NON-TOL NYATA OpenStreetMap** khusus wilayah
+/// **Kota Serang & Kabupaten Serang** di dalam batas [SerangGeoBounds]
 /// (`[-6.35, 105.82]` sampai `[-5.90, 106.45]`).
 ///
-/// Secara default seluruh ruas berstatus **lancar (tanpa blokade/hambatan jalan aktif)**.
-/// Hambatan/blokade hanya muncul apabila pengguna menyalakan Mode Edit Hambatan secara manual.
+/// Seluruh 505 simpul persimpangan dan 774 ruas jalan berasal langsung dari data
+/// jaringan jalan OpenStreetMap asli (dengan `highway=motorway` / Jalan Tol
+/// Tangerang-Merak dikecualikan 100% dari sumber data), sehingga:
+/// 1. Setiap ruas `edge.geometry` menempel persis di badan jalan peta OSM asli
+///    (tidak ada garis lurus memotong rumah, sawah, sungai, gunung, atau Rawa Danau).
+/// 2. Seluruh pengecekan cabang A* ("Dicek"), rute alternatif, dan rute optimal A*
+///    mengalir 100% di atas jalan raya nyata secara instan & realtime tanpa
+///    ketergantungan rate-limit / error CORS.
+/// 3. Default hambatan jalan nonaktif (seluruh ruas berstatus `lancar`).
 class MapGenerator {
   const MapGenerator();
 
-  GeneratedRoadScenario generate({int? seed}) {
-    // 1. Daftar 70 simpul persimpangan & wilayah geografis nyata Kota Serang & Kabupaten Serang
-    //    mencakup Jl. Jend. Ahmad Yani, Jl. Raya Serang-Cilegon, Jl. Raya Jakarta,
-    //    Lingkar Selatan, Jl. KH. Abdul Fatah Hasan, Jl. Syech Nawawi Al-Bantani, dan akses tol.
-    final nodes = <RoadNode>[
-      // === INTI KOTA SERANG (ALUN-ALUN, AHMAD YANI, SUDIRMAN, ABDUL FATAH HASAN) ===
-      const RoadNode(
-        id: 'n_alun_alun',
-        position: LatLng(-6.1174, 106.1537),
-        label: 'Alun-Alun Kota Serang',
-        district: 'Kota Serang · Pusat',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_st_serang',
-        position: LatLng(-6.1164, 106.1566),
-        label: 'Stasiun Serang',
-        district: 'Kota Serang · Serang',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_rsdp',
-        position: LatLng(-6.1199, 106.1526),
-        label: 'RSUD dr. Dradjat Prawiranegara',
-        district: 'Kota Serang · Serang',
-      ),
-      const RoadNode(
-        id: 'n_kebon_jahe',
-        position: LatLng(-6.1168, 106.1478),
-        label: 'Simpang Kebon Jahe',
-        district: 'Kota Serang · Serang',
-      ),
-      const RoadNode(
-        id: 'n_kepandean',
-        position: LatLng(-6.1152, 106.1415),
-        label: 'Simpang Kepandean',
-        district: 'Kota Serang · Serang',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_legok',
-        position: LatLng(-6.1130, 106.1342),
-        label: 'Simpang Legok',
-        district: 'Kota Serang · Taktakan',
-      ),
-      const RoadNode(
-        id: 'n_sman1',
-        position: LatLng(-6.1186, 106.1609),
-        label: 'SMAN 1 Kota Serang',
-        district: 'Kota Serang · Serang',
-      ),
-      const RoadNode(
-        id: 'n_sumur_pecung',
-        position: LatLng(-6.1189, 106.1712),
-        label: 'Simpang Sumur Pecung',
-        district: 'Kota Serang · Serang',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_cimuncang',
-        position: LatLng(-6.1136, 106.1622),
-        label: 'Simpang Cimuncang',
-        district: 'Kota Serang · Serang',
-      ),
-      const RoadNode(
-        id: 'n_pasar_rau',
-        position: LatLng(-6.1106, 106.1678),
-        label: 'Pasar Induk Rau',
-        district: 'Kota Serang · Cimuncang',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_ciceri',
-        position: LatLng(-6.1191, 106.1822),
-        label: 'Ciceri (Mall of Serang)',
-        district: 'Kota Serang · Cipocok Jaya',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_tol_serang_timur',
-        position: LatLng(-6.1172, 106.1912),
-        label: 'Akses Gerbang Tol Serang Timur',
-        district: 'Kota Serang · Panancangan',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_pakupatan',
-        position: LatLng(-6.1217, 106.1962),
-        label: 'Terminal Pakupatan',
-        district: 'Kota Serang · Panancangan',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_smkn1',
-        position: LatLng(-6.1251, 106.1703),
-        label: 'SMKN 1 Kota Serang',
-        district: 'Kota Serang · Cipocok Jaya',
-      ),
-      const RoadNode(
-        id: 'n_cipocok',
-        position: LatLng(-6.1353, 106.1729),
-        label: 'Cipocok Jaya',
-        district: 'Kota Serang · Cipocok Jaya',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_rsud_banten',
-        position: LatLng(-6.1445, 106.1818),
-        label: 'RSUD Provinsi Banten',
-        district: 'Kota Serang · Banjarsari',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_banjarsari',
-        position: LatLng(-6.1482, 106.1690),
-        label: 'Simpang Banjarsari',
-        district: 'Kota Serang · Cipocok Jaya',
-      ),
-      const RoadNode(
-        id: 'n_sempu',
-        position: LatLng(-6.1338, 106.1545),
-        label: 'Simpang Sempu',
-        district: 'Kota Serang · Cipocok Jaya',
-      ),
-      const RoadNode(
-        id: 'n_karundang',
-        position: LatLng(-6.1485, 106.1510),
-        label: 'Simpang Karundang',
-        district: 'Kota Serang · Cipocok Jaya',
-      ),
-      const RoadNode(
-        id: 'n_lopang',
-        position: LatLng(-6.1025, 106.1585),
-        label: 'Simpang Lopang',
-        district: 'Kota Serang · Serang',
-      ),
-      const RoadNode(
-        id: 'n_unyur',
-        position: LatLng(-6.0938, 106.1712),
-        label: 'Simpang Unyur',
-        district: 'Kota Serang · Serang',
-      ),
-      const RoadNode(
-        id: 'n_kaligandu',
-        position: LatLng(-6.1048, 106.1765),
-        label: 'Simpang Kaligandu',
-        district: 'Kota Serang · Serang',
-      ),
-      const RoadNode(
-        id: 'n_unsera',
-        position: LatLng(-6.1105, 106.1268),
-        label: 'UNSERA (Taman Drangong)',
-        district: 'Kota Serang · Taktakan',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_tol_serang_barat',
-        position: LatLng(-6.0988, 106.1262),
-        label: 'Akses Gerbang Tol Serang Barat',
-        district: 'Kota Serang · Drangong',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_taktakan',
-        position: LatLng(-6.1072, 106.1155),
-        label: 'Taktakan',
-        district: 'Kota Serang · Taktakan',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_palima',
-        position: LatLng(-6.1652, 106.1432),
-        label: 'Simpang Palima',
-        district: 'Kota Serang · Curug',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_uin_banten',
-        position: LatLng(-6.1605, 106.1485),
-        label: 'UIN SMH Banten',
-        district: 'Kota Serang · Curug',
-      ),
-      const RoadNode(
-        id: 'n_curug_kp3b',
-        position: LatLng(-6.1745, 106.1592),
-        label: 'Curug (KP3B Banten)',
-        district: 'Kota Serang · Curug',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_boru',
-        position: LatLng(-6.1588, 106.1785),
-        label: 'Simpang Boru',
-        district: 'Kota Serang · Curug',
-      ),
-      const RoadNode(
-        id: 'n_walantaka',
-        position: LatLng(-6.1531, 106.2183),
-        label: 'Walantaka (Stasiun Walantaka)',
-        district: 'Kota Serang · Walantaka',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_kalodran',
-        position: LatLng(-6.1242, 106.2145),
-        label: 'Simpang Kalodran',
-        district: 'Kota Serang · Walantaka',
-      ),
-      const RoadNode(
-        id: 'n_kasemen',
-        position: LatLng(-6.0667, 106.1565),
-        label: 'Kasemen',
-        district: 'Kota Serang · Kasemen',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_banten_lama',
-        position: LatLng(-6.0385, 106.1618),
-        label: 'Banten Lama (Stasiun Karangantu)',
-        district: 'Kota Serang · Kasemen',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_sawah_luhur',
-        position: LatLng(-6.0210, 106.1920),
-        label: 'Simpang Sawah Luhur',
-        district: 'Kota Serang · Kasemen',
-      ),
+  static RoadNetworkMap? _cachedOsmBaseMap;
+  static List<Waypoint>? _cachedWaypoints;
 
-      // === KORIDOR BARAT & BARAT LAUT KAB. SERANG (SERANG-CILEGON, LINGKAR SELATAN, ANYER) ===
-      const RoadNode(
-        id: 'n_pejaten',
-        position: LatLng(-6.0885, 106.1225),
-        label: 'Simpang Pejaten',
-        district: 'Kab. Serang · Kramatwatu',
-      ),
-      const RoadNode(
-        id: 'n_serdang',
-        position: LatLng(-6.0795, 106.1188),
-        label: 'Simpang Serdang',
-        district: 'Kab. Serang · Kramatwatu',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_tasikardi',
-        position: LatLng(-6.0772, 106.1368),
-        label: 'Simpang Tasikardi',
-        district: 'Kab. Serang · Kramatwatu',
-      ),
-      const RoadNode(
-        id: 'n_pelamunan',
-        position: LatLng(-6.0635, 106.1172),
-        label: 'Simpang Pelamunan',
-        district: 'Kab. Serang · Kramatwatu',
-      ),
-      const RoadNode(
-        id: 'n_kramatwatu',
-        position: LatLng(-6.0490, 106.1158),
-        label: 'Kramatwatu',
-        district: 'Kab. Serang · Kramatwatu',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_lingkar_selatan_timur',
-        position: LatLng(-6.0398, 106.0715),
-        label: 'Simpang Lingkar Selatan Timur',
-        district: 'Kab. Serang · Koridor JLS',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_bojonegara',
-        position: LatLng(-5.9682, 106.0959),
-        label: 'Bojonegara',
-        district: 'Kab. Serang · Bojonegara',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_pulo_ampel',
-        position: LatLng(-5.9325, 106.0635),
-        label: 'Pulo Ampel',
-        district: 'Kab. Serang · Pulo Ampel',
-      ),
-      const RoadNode(
-        id: 'n_waringinkurung',
-        position: LatLng(-6.0680, 106.0695),
-        label: 'Waringinkurung',
-        district: 'Kab. Serang · Waringinkurung',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_mancak',
-        position: LatLng(-6.0825, 106.0065),
-        label: 'Mancak',
-        district: 'Kab. Serang · Mancak',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_gunungsari',
-        position: LatLng(-6.1420, 106.0655),
-        label: 'Gunungsari',
-        district: 'Kab. Serang · Gunungsari',
-      ),
-      const RoadNode(
-        id: 'n_cilegon_barat',
-        position: LatLng(-6.0265, 106.0185),
-        label: 'Simpang JLS Lingkar Selatan',
-        district: 'Kab. Serang · Koridor Anyer',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_anyer',
-        position: LatLng(-6.0650, 105.9180),
-        label: 'Anyer (Pantai Anyer)',
-        district: 'Kab. Serang · Anyar',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_cinangka',
-        position: LatLng(-6.1785, 105.8940),
-        label: 'Cinangka (Karang Bolong)',
-        district: 'Kab. Serang · Cinangka',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_padarincang',
-        position: LatLng(-6.2120, 106.0080),
-        label: 'Padarincang',
-        district: 'Kab. Serang · Padarincang',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_ciomas',
-        position: LatLng(-6.2245, 106.0545),
-        label: 'Ciomas',
-        district: 'Kab. Serang · Ciomas',
-      ),
+  static RoadClass _decodeRoadClass(int code) {
+    return switch (code) {
+      0 => RoadClass.arterial,
+      1 => RoadClass.avenue,
+      _ => RoadClass.street,
+    };
+  }
 
-      // === KORIDOR SELATAN KAB. SERANG (UNTIRTA - BAROS - PETIR - PAMARAYAN) ===
-      const RoadNode(
-        id: 'n_untirta',
-        position: LatLng(-6.1912, 106.1242),
-        label: 'UNTIRTA Sindangsari',
-        district: 'Kab. Serang · Pabuaran',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_pabuaran',
-        position: LatLng(-6.1973, 106.0855),
-        label: 'Pabuaran',
-        district: 'Kab. Serang · Pabuaran',
-      ),
-      const RoadNode(
-        id: 'n_baros',
-        position: LatLng(-6.2244, 106.1158),
-        label: 'Baros',
-        district: 'Kab. Serang · Baros',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_petir',
-        position: LatLng(-6.2242, 106.2022),
-        label: 'Petir',
-        district: 'Kab. Serang · Petir',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_tunjung_teja',
-        position: LatLng(-6.2690, 106.2085),
-        label: 'Tunjung Teja',
-        district: 'Kab. Serang · Tunjung Teja',
-      ),
-      const RoadNode(
-        id: 'n_cikeusal',
-        position: LatLng(-6.2170, 106.2446),
-        label: 'Stasiun Cikeusal',
-        district: 'Kab. Serang · Cikeusal',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_pamarayan',
-        position: LatLng(-6.2550, 106.3150),
-        label: 'Pamarayan',
-        district: 'Kab. Serang · Pamarayan',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_bandung_srg',
-        position: LatLng(-6.2115, 106.3065),
-        label: 'Bandung (Kab. Serang)',
-        district: 'Kab. Serang · Bandung',
-      ),
-      const RoadNode(
-        id: 'n_jawilan',
-        position: LatLng(-6.2785, 106.3560),
-        label: 'Jawilan',
-        district: 'Kab. Serang · Jawilan',
-      ),
-      const RoadNode(
-        id: 'n_kopo',
-        position: LatLng(-6.3040, 106.3895),
-        label: 'Kopo',
-        district: 'Kab. Serang · Kopo',
-      ),
+  static bool _isGenericRoadName(String name) {
+    return name == 'Jalan Arteri Serang' ||
+        name == 'Jalan Kolektor Serang' ||
+        name == 'Jalan Penghubung Serang';
+  }
 
-      // === KORIDOR TIMUR & UTARA TIMUR (CIRUAS - KRAGILAN - CIUJUNG - KIBIN - CIKANDE) ===
-      const RoadNode(
-        id: 'n_ciruas',
-        position: LatLng(-6.1070, 106.2355),
-        label: 'Ciruas',
-        district: 'Kab. Serang · Ciruas',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_pelawad',
-        position: LatLng(-6.1225, 106.2625),
-        label: 'Simpang Pelawad',
-        district: 'Kab. Serang · Ciruas',
-      ),
-      const RoadNode(
-        id: 'n_pontang',
-        position: LatLng(-6.0350, 106.2400),
-        label: 'Pontang',
-        district: 'Kab. Serang · Pontang',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_tirtayasa',
-        position: LatLng(-6.0101, 106.2950),
-        label: 'Tirtayasa',
-        district: 'Kab. Serang · Tirtayasa',
-      ),
-      const RoadNode(
-        id: 'n_tanara',
-        position: LatLng(-6.0197, 106.3819),
-        label: 'Tanara',
-        district: 'Kab. Serang · Tanara',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_lebak_wangi',
-        position: LatLng(-6.0715, 106.2650),
-        label: 'Lebak Wangi',
-        district: 'Kab. Serang · Lebak Wangi',
-      ),
-      const RoadNode(
-        id: 'n_carenang',
-        position: LatLng(-6.0850, 106.3180),
-        label: 'Carenang',
-        district: 'Kab. Serang · Carenang',
-      ),
-      const RoadNode(
-        id: 'n_binuang',
-        position: LatLng(-6.1125, 106.3420),
-        label: 'Binuang',
-        district: 'Kab. Serang · Binuang',
-      ),
-      const RoadNode(
-        id: 'n_kragilan',
-        position: LatLng(-6.1395, 106.2910),
-        label: 'Kragilan',
-        district: 'Kab. Serang · Kragilan',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_tol_ciujung',
-        position: LatLng(-6.1332, 106.3072),
-        label: 'Akses Gerbang Tol Ciujung',
-        district: 'Kab. Serang · Kragilan',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_kibin',
-        position: LatLng(-6.1610, 106.3325),
-        label: 'Kibin (Tambak)',
-        district: 'Kab. Serang · Kibin',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_tol_cikande',
-        position: LatLng(-6.1885, 106.3755),
-        label: 'Akses Gerbang Tol Cikande',
-        district: 'Kab. Serang · Cikande',
-        isMajorIntersection: true,
-      ),
-      const RoadNode(
-        id: 'n_cikande',
-        position: LatLng(-6.2045, 106.3640),
-        label: 'Cikande (Kawasan Industri)',
-        district: 'Kab. Serang · Cikande',
-        isMajorIntersection: true,
-      ),
-    ];
+  static void _ensureDecoded() {
+    if (_cachedOsmBaseMap != null && _cachedWaypoints != null) return;
 
-    final nodeById = {for (final n in nodes) n.id: n};
-
-    // 2. Definisikan 134 ruas jalan raya nyata Kota & Kab. Serang beserta titik lengkung jalan.
-    final edgeSpecs =
-        <(String, String, RoadClass, String, List<LatLng>)>[
-          // --- Inti Kota Serang: Jl. Jend. Ahmad Yani, Veteran, Sudirman, Abdul Fatah Hasan ---
-          (
-            'n_alun_alun',
-            'n_st_serang',
-            RoadClass.avenue,
-            'Jl. Veteran - Jl. Ki Mas Jong',
-            [const LatLng(-6.1169, 106.1552)],
-          ),
-          (
-            'n_alun_alun',
-            'n_rsdp',
-            RoadClass.avenue,
-            'Jl. Rumah Sakit Umum',
-            [const LatLng(-6.1187, 106.1531)],
-          ),
-          (
-            'n_alun_alun',
-            'n_kebon_jahe',
-            RoadClass.arterial,
-            'Jl. Jend. Ahmad Yani',
-            [const LatLng(-6.1171, 106.1508)],
-          ),
-          (
-            'n_kebon_jahe',
-            'n_kepandean',
-            RoadClass.arterial,
-            'Jl. Jend. Ahmad Yani Barat',
-            [const LatLng(-6.1160, 106.1446)],
-          ),
-          (
-            'n_rsdp',
-            'n_kebon_jahe',
-            RoadClass.street,
-            'Jl. Mayor Syafei',
-            [const LatLng(-6.1184, 106.1500)],
-          ),
-          (
-            'n_alun_alun',
-            'n_sman1',
-            RoadClass.arterial,
-            'Jl. Jend. Ahmad Yani Timur',
-            [const LatLng(-6.1180, 106.1574)],
-          ),
-          (
-            'n_alun_alun',
-            'n_lopang',
-            RoadClass.avenue,
-            'Jl. Ki Ajurum - Jl. Lopang',
-            [const LatLng(-6.1098, 106.1558)],
-          ),
-          (
-            'n_st_serang',
-            'n_cimuncang',
-            RoadClass.avenue,
-            'Jl. Maulana Hasanuddin',
-            [const LatLng(-6.1150, 106.1594)],
-          ),
-          (
-            'n_cimuncang',
-            'n_pasar_rau',
-            RoadClass.avenue,
-            'Jl. Maulana Hasanuddin - Rau',
-            [const LatLng(-6.1121, 106.1650)],
-          ),
-          (
-            'n_cimuncang',
-            'n_sman1',
-            RoadClass.street,
-            'Jl. Diponegoro Serang',
-            [const LatLng(-6.1162, 106.1615)],
-          ),
-          (
-            'n_st_serang',
-            'n_sman1',
-            RoadClass.street,
-            'Jl. Diponegoro Selatan',
-            [const LatLng(-6.1175, 106.1588)],
-          ),
-          (
-            'n_sman1',
-            'n_sumur_pecung',
-            RoadClass.arterial,
-            'Jl. Jend. Sudirman (Sumur Pecung)',
-            [const LatLng(-6.1188, 106.1660)],
-          ),
-          (
-            'n_sumur_pecung',
-            'n_ciceri',
-            RoadClass.arterial,
-            'Jl. Jend. Sudirman (Ciceri)',
-            [const LatLng(-6.1190, 106.1768)],
-          ),
-          (
-            'n_sumur_pecung',
-            'n_pasar_rau',
-            RoadClass.avenue,
-            'Jl. Trip Jamaksari Utara',
-            [const LatLng(-6.1148, 106.1695)],
-          ),
-          (
-            'n_sumur_pecung',
-            'n_smkn1',
-            RoadClass.avenue,
-            'Jl. KH. Abdul Fatah Hasan',
-            [const LatLng(-6.1220, 106.1708)],
-          ),
-          (
-            'n_sman1',
-            'n_smkn1',
-            RoadClass.avenue,
-            'Jl. KH. Abdul Fatah Hasan Barat',
-            [const LatLng(-6.1222, 106.1656)],
-          ),
-          (
-            'n_pasar_rau',
-            'n_ciceri',
-            RoadClass.avenue,
-            'Jl. Trip Jamaksari - Ciceri',
-            [const LatLng(-6.1152, 106.1758)],
-          ),
-          (
-            'n_pasar_rau',
-            'n_lopang',
-            RoadClass.avenue,
-            'Jl. KH. Sochari',
-            [const LatLng(-6.1064, 106.1632)],
-          ),
-          (
-            'n_pasar_rau',
-            'n_kaligandu',
-            RoadClass.avenue,
-            'Jl. Raya Kaligandu',
-            [const LatLng(-6.1074, 106.1725)],
-          ),
-          (
-            'n_ciceri',
-            'n_tol_serang_timur',
-            RoadClass.arterial,
-            'Jl. Jend. Sudirman - Akses Tol Serang Timur',
-            [const LatLng(-6.1180, 106.1868)],
-          ),
-          (
-            'n_tol_serang_timur',
-            'n_pakupatan',
-            RoadClass.arterial,
-            'Jl. Akses Gerbang Tol Serang Timur',
-            [const LatLng(-6.1194, 106.1938)],
-          ),
-          (
-            'n_ciceri',
-            'n_pakupatan',
-            RoadClass.arterial,
-            'Jl. Raya Jakarta (Ciceri - Pakupatan)',
-            [const LatLng(-6.1205, 106.1892)],
-          ),
-          (
-            'n_ciceri',
-            'n_smkn1',
-            RoadClass.street,
-            'Jl. Raya Ciceri - Cipocok',
-            [const LatLng(-6.1223, 106.1765)],
-          ),
-          (
-            'n_ciceri',
-            'n_kaligandu',
-            RoadClass.street,
-            'Jl. Bhayangkara Kaligandu',
-            [const LatLng(-6.1120, 106.1795)],
-          ),
-          (
-            'n_ciceri',
-            'n_cipocok',
-            RoadClass.avenue,
-            'Jl. Bhayangkara - Cipocok Jaya',
-            [const LatLng(-6.1275, 106.1778)],
-          ),
-          (
-            'n_smkn1',
-            'n_cipocok',
-            RoadClass.avenue,
-            'Jl. KH. Abdul Fatah Hasan Selatan',
-            [const LatLng(-6.1302, 106.1716)],
-          ),
-          (
-            'n_rsdp',
-            'n_sempu',
-            RoadClass.arterial,
-            'Jl. Raya Serang - Pandeglang',
-            [const LatLng(-6.1270, 106.1536)],
-          ),
-          (
-            'n_rsdp',
-            'n_kepandean',
-            RoadClass.avenue,
-            'Jl. Mayor Syafei Barat',
-            [const LatLng(-6.1176, 106.1468)],
-          ),
-          (
-            'n_sempu',
-            'n_cipocok',
-            RoadClass.avenue,
-            'Jl. Raya Sempu - Cipocok',
-            [const LatLng(-6.1348, 106.1638)],
-          ),
-          (
-            'n_sempu',
-            'n_karundang',
-            RoadClass.arterial,
-            'Jl. Raya Serang - Pandeglang (Karundang)',
-            [const LatLng(-6.1412, 106.1528)],
-          ),
-          (
-            'n_karundang',
-            'n_uin_banten',
-            RoadClass.arterial,
-            'Jl. Raya Serang - Pandeglang (UIN)',
-            [const LatLng(-6.1546, 106.1498)],
-          ),
-          (
-            'n_karundang',
-            'n_banjarsari',
-            RoadClass.avenue,
-            'Jl. Raya Karundang - Banjarsari',
-            [const LatLng(-6.1484, 106.1600)],
-          ),
-          (
-            'n_cipocok',
-            'n_banjarsari',
-            RoadClass.avenue,
-            'Jl. KH. Abdul Fatah Hasan - Banjarsari',
-            [const LatLng(-6.1418, 106.1710)],
-          ),
-          (
-            'n_cipocok',
-            'n_rsud_banten',
-            RoadClass.arterial,
-            'Jl. Syech Nawawi Al-Bantani Utara',
-            [const LatLng(-6.1398, 106.1774)],
-          ),
-          (
-            'n_pakupatan',
-            'n_rsud_banten',
-            RoadClass.arterial,
-            'Jl. Syech Nawawi Al-Bantani (Pakupatan)',
-            [const LatLng(-6.1332, 106.1890)],
-          ),
-          (
-            'n_rsud_banten',
-            'n_banjarsari',
-            RoadClass.street,
-            'Jl. Raya Banjarsari Timur',
-            [const LatLng(-6.1464, 106.1754)],
-          ),
-          (
-            'n_rsud_banten',
-            'n_boru',
-            RoadClass.arterial,
-            'Jl. Syech Nawawi Al-Bantani (Boru)',
-            [const LatLng(-6.1518, 106.1802)],
-          ),
-          (
-            'n_banjarsari',
-            'n_boru',
-            RoadClass.avenue,
-            'Jl. Raya Banjarsari - Boru',
-            [const LatLng(-6.1536, 106.1738)],
-          ),
-          (
-            'n_cipocok',
-            'n_pakupatan',
-            RoadClass.avenue,
-            'Jl. Raya Panancangan',
-            [const LatLng(-6.1288, 106.1852)],
-          ),
-          (
-            'n_uin_banten',
-            'n_palima',
-            RoadClass.arterial,
-            'Jl. Raya Serang - Pandeglang (Palima)',
-            [const LatLng(-6.1628, 106.1456)],
-          ),
-          (
-            'n_uin_banten',
-            'n_curug_kp3b',
-            RoadClass.arterial,
-            'Jl. Syech Nawawi Al-Bantani (KP3B)',
-            [const LatLng(-6.1676, 106.1538)],
-          ),
-          (
-            'n_palima',
-            'n_curug_kp3b',
-            RoadClass.arterial,
-            'Jl. Raya Palima - KP3B',
-            [const LatLng(-6.1700, 106.1512)],
-          ),
-          (
-            'n_curug_kp3b',
-            'n_boru',
-            RoadClass.arterial,
-            'Jl. Raya Curug - Boru',
-            [const LatLng(-6.1668, 106.1690)],
-          ),
-          (
-            'n_boru',
-            'n_walantaka',
-            RoadClass.avenue,
-            'Jl. Raya Boru - Walantaka',
-            [const LatLng(-6.1562, 106.1985)],
-          ),
-          (
-            'n_pakupatan',
-            'n_kalodran',
-            RoadClass.arterial,
-            'Jl. Raya Jakarta (Kalodran)',
-            [const LatLng(-6.1230, 106.2055)],
-          ),
-          (
-            'n_pakupatan',
-            'n_walantaka',
-            RoadClass.avenue,
-            'Jl. Raya Pakupatan - Walantaka',
-            [const LatLng(-6.1375, 106.2072)],
-          ),
-          (
-            'n_kalodran',
-            'n_walantaka',
-            RoadClass.street,
-            'Jl. Raya Kalodran - Walantaka',
-            [const LatLng(-6.1388, 106.2164)],
-          ),
-          (
-            'n_tol_serang_timur',
-            'n_kaligandu',
-            RoadClass.avenue,
-            'Jl. Penghubung Kaligandu - Akses Tol Timur',
-            [const LatLng(-6.1108, 106.1840)],
-          ),
-
-          // --- Koridor Utara Kota Serang (Lopang - Unyur - Kasemen - Banten Lama) ---
-          (
-            'n_lopang',
-            'n_unyur',
-            RoadClass.street,
-            'Jl. Raya Lopang - Unyur',
-            [const LatLng(-6.0980, 106.1648)],
-          ),
-          (
-            'n_kaligandu',
-            'n_unyur',
-            RoadClass.street,
-            'Jl. Raya Kaligandu - Unyur',
-            [const LatLng(-6.0992, 106.1738)],
-          ),
-          (
-            'n_lopang',
-            'n_kasemen',
-            RoadClass.arterial,
-            'Jl. Raya Banten Lama',
-            [const LatLng(-6.0846, 106.1574)],
-          ),
-          (
-            'n_unyur',
-            'n_kasemen',
-            RoadClass.avenue,
-            'Jl. Raya Unyur - Kasemen',
-            [const LatLng(-6.0802, 106.1638)],
-          ),
-          (
-            'n_kasemen',
-            'n_banten_lama',
-            RoadClass.arterial,
-            'Jl. Raya Banten Lama - Karangantu',
-            [const LatLng(-6.0525, 106.1592)],
-          ),
-          (
-            'n_kasemen',
-            'n_tasikardi',
-            RoadClass.avenue,
-            'Jl. Raya Kasemen - Tasikardi',
-            [const LatLng(-6.0718, 106.1465)],
-          ),
-          (
-            'n_banten_lama',
-            'n_sawah_luhur',
-            RoadClass.avenue,
-            'Jl. Pesisir Sawah Luhur',
-            [const LatLng(-6.0298, 106.1768)],
-          ),
-          (
-            'n_banten_lama',
-            'n_kramatwatu',
-            RoadClass.avenue,
-            'Jl. Raya Tonjong - Kramatwatu',
-            [const LatLng(-6.0436, 106.1386)],
-          ),
-
-          // --- Koridor Barat Kota Serang (Kepandean - Legok - UNSERA - Akses Tol Barat - Taktakan) ---
-          (
-            'n_kepandean',
-            'n_legok',
-            RoadClass.arterial,
-            'Jl. Raya Serang - Cilegon (Legok)',
-            [const LatLng(-6.1141, 106.1378)],
-          ),
-          (
-            'n_legok',
-            'n_unsera',
-            RoadClass.arterial,
-            'Jl. Raya Serang - Cilegon (Drangong)',
-            [const LatLng(-6.1118, 106.1305)],
-          ),
-          (
-            'n_kepandean',
-            'n_lopang',
-            RoadClass.street,
-            'Jl. Lingkar Utara Kepandean',
-            [const LatLng(-6.1088, 106.1498)],
-          ),
-          (
-            'n_unsera',
-            'n_taktakan',
-            RoadClass.avenue,
-            'Jl. Raya Taktakan - Drangong',
-            [const LatLng(-6.1088, 106.1210)],
-          ),
-          (
-            'n_unsera',
-            'n_tol_serang_barat',
-            RoadClass.arterial,
-            'Jl. Akses Gerbang Tol Serang Barat',
-            [const LatLng(-6.1046, 106.1265)],
-          ),
-          (
-            'n_tol_serang_barat',
-            'n_pejaten',
-            RoadClass.arterial,
-            'Jl. Raya Serang - Cilegon (Pejaten)',
-            [const LatLng(-6.0936, 106.1244)],
-          ),
-          (
-            'n_tol_serang_barat',
-            'n_taktakan',
-            RoadClass.avenue,
-            'Jl. Penghubung Taktakan - Akses Tol Barat',
-            [const LatLng(-6.1030, 106.1208)],
-          ),
-          (
-            'n_pejaten',
-            'n_serdang',
-            RoadClass.arterial,
-            'Jl. Raya Serang - Cilegon (Serdang)',
-            [const LatLng(-6.0840, 106.1206)],
-          ),
-          (
-            'n_pejaten',
-            'n_tasikardi',
-            RoadClass.street,
-            'Jl. Raya Pejaten - Tasikardi',
-            [const LatLng(-6.0828, 106.1296)],
-          ),
-          (
-            'n_taktakan',
-            'n_serdang',
-            RoadClass.avenue,
-            'Jl. Raya Taktakan - Serdang',
-            [const LatLng(-6.0932, 106.1170)],
-          ),
-          (
-            'n_taktakan',
-            'n_gunungsari',
-            RoadClass.avenue,
-            'Jl. Raya Taktakan - Gunungsari',
-            [const LatLng(-6.1246, 106.0905)],
-          ),
-          (
-            'n_taktakan',
-            'n_waringinkurung',
-            RoadClass.avenue,
-            'Jl. Raya Taktakan - Waringinkurung',
-            [const LatLng(-6.0875, 106.0924)],
-          ),
-          (
-            'n_kepandean',
-            'n_palima',
-            RoadClass.avenue,
-            'Jl. Raya Sepang - Palima',
-            [
-              const LatLng(-6.1320, 106.1380),
-              const LatLng(-6.1495, 106.1408),
-            ],
-          ),
-
-          // --- Koridor Barat Laut & Lingkar Selatan (Kramatwatu - Bojonegara - Anyer - Cinangka) ---
-          (
-            'n_serdang',
-            'n_tasikardi',
-            RoadClass.street,
-            'Jl. Raya Tasikardi',
-            [const LatLng(-6.0782, 106.1278)],
-          ),
-          (
-            'n_serdang',
-            'n_pelamunan',
-            RoadClass.arterial,
-            'Jl. Raya Serang - Cilegon (Pelamunan)',
-            [const LatLng(-6.0715, 106.1180)],
-          ),
-          (
-            'n_pelamunan',
-            'n_kramatwatu',
-            RoadClass.arterial,
-            'Jl. Raya Serang - Cilegon (Kramatwatu)',
-            [const LatLng(-6.0562, 106.1165)],
-          ),
-          (
-            'n_serdang',
-            'n_waringinkurung',
-            RoadClass.avenue,
-            'Jl. Raya Serdang - Waringinkurung',
-            [const LatLng(-6.0736, 106.0942)],
-          ),
-          (
-            'n_tasikardi',
-            'n_kramatwatu',
-            RoadClass.street,
-            'Jl. Raya Tasikardi - Kramatwatu',
-            [const LatLng(-6.0630, 106.1260)],
-          ),
-          (
-            'n_kramatwatu',
-            'n_bojonegara',
-            RoadClass.arterial,
-            'Jl. Raya Bojonegara',
-            [
-              const LatLng(-6.0215, 106.1095),
-              const LatLng(-5.9945, 106.1025),
-            ],
-          ),
-          (
-            'n_kramatwatu',
-            'n_waringinkurung',
-            RoadClass.avenue,
-            'Jl. Raya Kramatwatu - Waringinkurung',
-            [const LatLng(-6.0585, 106.0925)],
-          ),
-          (
-            'n_kramatwatu',
-            'n_lingkar_selatan_timur',
-            RoadClass.arterial,
-            'Jl. Lingkar Selatan Timur',
-            [const LatLng(-6.0442, 106.0936)],
-          ),
-          (
-            'n_lingkar_selatan_timur',
-            'n_cilegon_barat',
-            RoadClass.arterial,
-            'Jl. Lingkar Selatan (JLS)',
-            [const LatLng(-6.0332, 106.0450)],
-          ),
-          (
-            'n_lingkar_selatan_timur',
-            'n_waringinkurung',
-            RoadClass.avenue,
-            'Jl. Penghubung JLS - Waringinkurung',
-            [const LatLng(-6.0538, 106.0705)],
-          ),
-          (
-            'n_bojonegara',
-            'n_pulo_ampel',
-            RoadClass.arterial,
-            'Jl. Raya Bojonegara - Pulo Ampel',
-            [const LatLng(-5.9502, 106.0796)],
-          ),
-          (
-            'n_bojonegara',
-            'n_cilegon_barat',
-            RoadClass.avenue,
-            'Jl. Raya Bojonegara - Lingkar Selatan',
-            [const LatLng(-5.9970, 106.0568)],
-          ),
-          (
-            'n_pulo_ampel',
-            'n_cilegon_barat',
-            RoadClass.street,
-            'Jl. Pesisir Salira - Pulo Ampel',
-            [const LatLng(-5.9780, 106.0365)],
-          ),
-          (
-            'n_cilegon_barat',
-            'n_anyer',
-            RoadClass.arterial,
-            'Jl. Raya Anyer - Sirih Utara',
-            [
-              const LatLng(-6.0355, 105.9740),
-              const LatLng(-6.0490, 105.9430),
-            ],
-          ),
-          (
-            'n_waringinkurung',
-            'n_mancak',
-            RoadClass.avenue,
-            'Jl. Raya Waringinkurung - Mancak',
-            [const LatLng(-6.0752, 106.0380)],
-          ),
-          (
-            'n_waringinkurung',
-            'n_gunungsari',
-            RoadClass.street,
-            'Jl. Raya Waringinkurung - Gunungsari',
-            [const LatLng(-6.1050, 106.0675)],
-          ),
-          (
-            'n_mancak',
-            'n_anyer',
-            RoadClass.avenue,
-            'Jl. Raya Mancak - Anyer',
-            [const LatLng(-6.0740, 105.9620)],
-          ),
-          (
-            'n_mancak',
-            'n_gunungsari',
-            RoadClass.street,
-            'Jl. Raya Mancak - Gunungsari',
-            [const LatLng(-6.1122, 106.0360)],
-          ),
-          (
-            'n_anyer',
-            'n_cinangka',
-            RoadClass.arterial,
-            'Jl. Raya Karang Bolong - Anyer',
-            [
-              const LatLng(-6.1020, 105.8995),
-              const LatLng(-6.1410, 105.8920),
-            ],
-          ),
-          (
-            'n_cinangka',
-            'n_padarincang',
-            RoadClass.arterial,
-            'Jl. Raya Cinangka - Padarincang',
-            [const LatLng(-6.1955, 105.9510)],
-          ),
-          (
-            'n_mancak',
-            'n_padarincang',
-            RoadClass.street,
-            'Jl. Pegunungan Mancak - Padarincang',
-            [const LatLng(-6.1475, 106.0070)],
-          ),
-
-          // --- Koridor Selatan (Palima - UNTIRTA - Baros - Padarincang - Petir - Pamarayan) ---
-          (
-            'n_gunungsari',
-            'n_pabuaran',
-            RoadClass.avenue,
-            'Jl. Raya Gunungsari - Pabuaran',
-            [const LatLng(-6.1695, 106.0755)],
-          ),
-          (
-            'n_gunungsari',
-            'n_palima',
-            RoadClass.avenue,
-            'Jl. Raya Ciomas - Palima Utara',
-            [const LatLng(-6.1538, 106.1045)],
-          ),
-          (
-            'n_palima',
-            'n_untirta',
-            RoadClass.arterial,
-            'Jl. Raya Palka (Palima - Sindangsari)',
-            [const LatLng(-6.1782, 106.1338)],
-          ),
-          (
-            'n_untirta',
-            'n_pabuaran',
-            RoadClass.arterial,
-            'Jl. Raya Palka (Pabuaran)',
-            [const LatLng(-6.1942, 106.1048)],
-          ),
-          (
-            'n_untirta',
-            'n_baros',
-            RoadClass.arterial,
-            'Jl. Raya Serang - Pandeglang (Baros)',
-            [const LatLng(-6.2078, 106.1200)],
-          ),
-          (
-            'n_pabuaran',
-            'n_ciomas',
-            RoadClass.arterial,
-            'Jl. Raya Palka (Ciomas)',
-            [const LatLng(-6.2108, 106.0700)],
-          ),
-          (
-            'n_ciomas',
-            'n_padarincang',
-            RoadClass.arterial,
-            'Jl. Raya Palka (Padarincang)',
-            [const LatLng(-6.2182, 106.0312)],
-          ),
-          (
-            'n_baros',
-            'n_ciomas',
-            RoadClass.avenue,
-            'Jl. Raya Baros - Ciomas',
-            [const LatLng(-6.2245, 106.0852)],
-          ),
-          (
-            'n_baros',
-            'n_petir',
-            RoadClass.arterial,
-            'Jl. Raya Baros - Petir',
-            [const LatLng(-6.2243, 106.1590)],
-          ),
-          (
-            'n_curug_kp3b',
-            'n_petir',
-            RoadClass.arterial,
-            'Jl. Raya Serang - Petir',
-            [const LatLng(-6.1995, 106.1805)],
-          ),
-          (
-            'n_walantaka',
-            'n_petir',
-            RoadClass.avenue,
-            'Jl. Raya Walantaka - Petir',
-            [const LatLng(-6.1886, 106.2102)],
-          ),
-          (
-            'n_petir',
-            'n_tunjung_teja',
-            RoadClass.avenue,
-            'Jl. Raya Petir - Tunjung Teja',
-            [const LatLng(-6.2466, 106.2054)],
-          ),
-          (
-            'n_petir',
-            'n_cikeusal',
-            RoadClass.arterial,
-            'Jl. Raya Petir - Cikeusal',
-            [const LatLng(-6.2206, 106.2234)],
-          ),
-          (
-            'n_tunjung_teja',
-            'n_cikeusal',
-            RoadClass.street,
-            'Jl. Raya Tunjung Teja - Cikeusal',
-            [const LatLng(-6.2430, 106.2266)],
-          ),
-          (
-            'n_tunjung_teja',
-            'n_pamarayan',
-            RoadClass.avenue,
-            'Jl. Raya Tunjung Teja - Pamarayan',
-            [const LatLng(-6.2620, 106.2618)],
-          ),
-          (
-            'n_cikeusal',
-            'n_pamarayan',
-            RoadClass.arterial,
-            'Jl. Raya Cikeusal - Pamarayan',
-            [const LatLng(-6.2360, 106.2798)],
-          ),
-          (
-            'n_cikeusal',
-            'n_bandung_srg',
-            RoadClass.avenue,
-            'Jl. Raya Cikeusal - Bandung',
-            [const LatLng(-6.2142, 106.2755)],
-          ),
-          (
-            'n_pamarayan',
-            'n_bandung_srg',
-            RoadClass.avenue,
-            'Jl. Raya Pamarayan - Bandung',
-            [const LatLng(-6.2332, 106.3108)],
-          ),
-          (
-            'n_pamarayan',
-            'n_jawilan',
-            RoadClass.arterial,
-            'Jl. Raya Pamarayan - Jawilan',
-            [const LatLng(-6.2668, 106.3355)],
-          ),
-          (
-            'n_jawilan',
-            'n_kopo',
-            RoadClass.arterial,
-            'Jl. Raya Jawilan - Kopo',
-            [const LatLng(-6.2912, 106.3728)],
-          ),
-          (
-            'n_jawilan',
-            'n_cikande',
-            RoadClass.arterial,
-            'Jl. Raya Cikande - Rangkasbitung',
-            [const LatLng(-6.2415, 106.3600)],
-          ),
-          (
-            'n_kopo',
-            'n_cikande',
-            RoadClass.avenue,
-            'Jl. Raya Kopo - Cikande',
-            [const LatLng(-6.2542, 106.3768)],
-          ),
-
-          // --- Koridor Timur & Utara Timur (Ciruas - Pelawad - Kragilan - Akses Tol Ciujung/Cikande) ---
-          (
-            'n_kalodran',
-            'n_ciruas',
-            RoadClass.arterial,
-            'Jl. Raya Jakarta (Ciruas)',
-            [const LatLng(-6.1156, 106.2250)],
-          ),
-          (
-            'n_kaligandu',
-            'n_ciruas',
-            RoadClass.avenue,
-            'Jl. Raya Kaligandu - Ciruas',
-            [const LatLng(-6.1058, 106.2060)],
-          ),
-          (
-            'n_walantaka',
-            'n_ciruas',
-            RoadClass.avenue,
-            'Jl. Raya Ciruas - Walantaka',
-            [const LatLng(-6.1300, 106.2268)],
-          ),
-          (
-            'n_walantaka',
-            'n_kragilan',
-            RoadClass.avenue,
-            'Jl. Raya Walantaka - Kragilan',
-            [const LatLng(-6.1463, 106.2546)],
-          ),
-          (
-            'n_ciruas',
-            'n_pontang',
-            RoadClass.arterial,
-            'Jl. Raya Ciruas - Pontang',
-            [const LatLng(-6.0710, 106.2378)],
-          ),
-          (
-            'n_ciruas',
-            'n_lebak_wangi',
-            RoadClass.avenue,
-            'Jl. Raya Ciruas - Lebak Wangi',
-            [const LatLng(-6.0892, 106.2502)],
-          ),
-          (
-            'n_ciruas',
-            'n_pelawad',
-            RoadClass.arterial,
-            'Jl. Raya Jakarta (Pelawad)',
-            [const LatLng(-6.1148, 106.2490)],
-          ),
-          (
-            'n_pelawad',
-            'n_kragilan',
-            RoadClass.arterial,
-            'Jl. Raya Jakarta (Kragilan)',
-            [const LatLng(-6.1310, 106.2768)],
-          ),
-          (
-            'n_pelawad',
-            'n_lebak_wangi',
-            RoadClass.street,
-            'Jl. Penghubung Pelawad - Lebak Wangi',
-            [const LatLng(-6.0970, 106.2638)],
-          ),
-          (
-            'n_sawah_luhur',
-            'n_pontang',
-            RoadClass.avenue,
-            'Jl. Raya Kasemen - Pontang',
-            [const LatLng(-6.0280, 106.2160)],
-          ),
-          (
-            'n_pontang',
-            'n_tirtayasa',
-            RoadClass.arterial,
-            'Jl. Raya Pontang - Tirtayasa',
-            [const LatLng(-6.0225, 106.2675)],
-          ),
-          (
-            'n_pontang',
-            'n_lebak_wangi',
-            RoadClass.street,
-            'Jl. Raya Pontang - Lebak Wangi',
-            [const LatLng(-6.0532, 106.2525)],
-          ),
-          (
-            'n_tirtayasa',
-            'n_tanara',
-            RoadClass.arterial,
-            'Jl. Raya Tirtayasa - Tanara',
-            [const LatLng(-6.0148, 106.3385)],
-          ),
-          (
-            'n_tirtayasa',
-            'n_carenang',
-            RoadClass.avenue,
-            'Jl. Raya Tirtayasa - Carenang',
-            [const LatLng(-6.0475, 106.3065)],
-          ),
-          (
-            'n_lebak_wangi',
-            'n_carenang',
-            RoadClass.avenue,
-            'Jl. Raya Lebak Wangi - Carenang',
-            [const LatLng(-6.0782, 106.2915)],
-          ),
-          (
-            'n_lebak_wangi',
-            'n_kragilan',
-            RoadClass.avenue,
-            'Jl. Raya Lebak Wangi - Kragilan',
-            [const LatLng(-6.1055, 106.2780)],
-          ),
-          (
-            'n_tanara',
-            'n_carenang',
-            RoadClass.avenue,
-            'Jl. Raya Tanara - Carenang',
-            [const LatLng(-6.0522, 106.3500)],
-          ),
-          (
-            'n_tanara',
-            'n_binuang',
-            RoadClass.avenue,
-            'Jl. Raya Tanara - Binuang',
-            [const LatLng(-6.0660, 106.3620)],
-          ),
-          (
-            'n_carenang',
-            'n_binuang',
-            RoadClass.avenue,
-            'Jl. Raya Carenang - Binuang',
-            [const LatLng(-6.0988, 106.3300)],
-          ),
-          (
-            'n_carenang',
-            'n_tol_ciujung',
-            RoadClass.avenue,
-            'Jl. Raya Carenang - Akses Tol Ciujung',
-            [const LatLng(-6.1090, 106.3125)],
-          ),
-          (
-            'n_kragilan',
-            'n_tol_ciujung',
-            RoadClass.arterial,
-            'Jl. Akses Gerbang Tol Ciujung',
-            [const LatLng(-6.1364, 106.2990)],
-          ),
-          (
-            'n_tol_ciujung',
-            'n_kibin',
-            RoadClass.arterial,
-            'Jl. Raya Jakarta (Ciujung - Kibin)',
-            [const LatLng(-6.1470, 106.3198)],
-          ),
-          (
-            'n_binuang',
-            'n_kibin',
-            RoadClass.avenue,
-            'Jl. Raya Binuang - Kibin',
-            [const LatLng(-6.1368, 106.3372)],
-          ),
-          (
-            'n_kragilan',
-            'n_kibin',
-            RoadClass.arterial,
-            'Jl. Raya Jakarta (Tambak)',
-            [const LatLng(-6.1502, 106.3118)],
-          ),
-          (
-            'n_kragilan',
-            'n_cikeusal',
-            RoadClass.avenue,
-            'Jl. Raya Kragilan - Cikeusal',
-            [const LatLng(-6.1782, 106.2678)],
-          ),
-          (
-            'n_kragilan',
-            'n_bandung_srg',
-            RoadClass.avenue,
-            'Jl. Raya Kragilan - Bandung',
-            [const LatLng(-6.1755, 106.2988)],
-          ),
-          (
-            'n_kibin',
-            'n_cikande',
-            RoadClass.arterial,
-            'Jl. Raya Jakarta (Cikande)',
-            [const LatLng(-6.1828, 106.3482)],
-          ),
-          (
-            'n_kibin',
-            'n_tol_cikande',
-            RoadClass.arterial,
-            'Jl. Akses Gerbang Tol Cikande',
-            [const LatLng(-6.1748, 106.3540)],
-          ),
-          (
-            'n_tol_cikande',
-            'n_cikande',
-            RoadClass.arterial,
-            'Jl. Penghubung Industri - Tol Cikande',
-            [const LatLng(-6.1965, 106.3698)],
-          ),
-          (
-            'n_kibin',
-            'n_bandung_srg',
-            RoadClass.street,
-            'Jl. Raya Kibin - Bandung',
-            [const LatLng(-6.1862, 106.3195)],
-          ),
-          (
-            'n_bandung_srg',
-            'n_cikande',
-            RoadClass.avenue,
-            'Jl. Raya Bandung - Cikande',
-            [const LatLng(-6.2080, 106.3352)],
-          ),
-        ];
-
-    // Seluruh ruas jalan dimulai dengan kondisi LANCAR (0 hambatan/blokade default).
-    // Hambatan hanya aktif bila pengguna menambahkannya secara manual di Mode Edit Hambatan.
+    final nodeRoadNames = <String, Set<String>>{};
     final edges = <RoadEdge>[];
-    for (int i = 0; i < edgeSpecs.length; i++) {
-      final (fromId, toId, roadClass, roadName, shapePts) = edgeSpecs[i];
-      final a = nodeById[fromId]!;
-      final b = nodeById[toId]!;
-      final fullPts = <LatLng>[a.position, ...shapePts, b.position];
-      final distKm = RoadNetworkMap.computePolylineKm(fullPts);
-
+    for (int i = 0; i < kSerangOsmEdges.length; i++) {
+      final (fromId, toId, rcCode, roadName, encodedPoly) = kSerangOsmEdges[i];
+      final geom = decodeSerangPolyline(encodedPoly);
+      if (geom.length < 2) continue;
+      (nodeRoadNames[fromId] ??= <String>{}).add(roadName);
+      (nodeRoadNames[toId] ??= <String>{}).add(roadName);
       edges.add(
         RoadEdge(
-          id: 'e_${i}_$fromId-$toId',
+          id: 'e_osm_${i}_$fromId-$toId',
           fromNodeId: fromId,
           toNodeId: toId,
-          roadClass: roadClass,
+          roadClass: _decodeRoadClass(rcCode),
           traffic: RoadTraffic.lancar,
-          distanceKm: distKm,
+          geometry: geom,
           roadName: roadName,
-          shapePoints: shapePts,
+          // Sudah 100% geometri jalan raya non-tol OSM asli sehingga tidak perlu
+          // re-snap OSRM yang rawan distorsi bobot atau melompat ke jalan tol.
+          isOsrmSnapped: true,
         ),
       );
     }
 
-    final map = RoadNetworkMap(
+    final nodes = <RoadNode>[];
+    for (final item in kSerangOsmNodes) {
+      final id = item.$1;
+      String? resolvedLabel = item.$4?.trim();
+      if (resolvedLabel == null || resolvedLabel.isEmpty) {
+        final names = nodeRoadNames[id]?.toList() ?? const <String>[];
+        final named = names.where((n) => !_isGenericRoadName(n)).toList();
+        if (named.length >= 2) {
+          resolvedLabel = 'Simpang ${named[0]} × ${named[1]}';
+        } else if (named.isNotEmpty) {
+          resolvedLabel = 'Simpang ${named.first}';
+        } else if (names.isNotEmpty) {
+          resolvedLabel = 'Simpang ${names.first}';
+        } else {
+          resolvedLabel = 'Persimpangan Serang';
+        }
+      }
+      nodes.add(
+        RoadNode(
+          id: id,
+          position: LatLng(item.$2, item.$3),
+          label: resolvedLabel,
+          district: item.$5,
+          isMajorIntersection: item.$6,
+        ),
+      );
+    }
+    final nodeById = <String, RoadNode>{for (final n in nodes) n.id: n};
+
+    _cachedOsmBaseMap = RoadNetworkMap(
       center: SerangGeoBounds.center,
       southWestBound: SerangGeoBounds.southWest,
       northEastBound: SerangGeoBounds.northEast,
@@ -1582,179 +115,192 @@ class MapGenerator {
       edges: edges,
     );
 
-    // 3. 24 titik Goal State nyata di Kota Serang & Kabupaten Serang.
-    final waypointDefs = <(String, String, String, WaypointCategory, Color)>[
+    const waypointDefs = <(String, String, String, WaypointCategory, Color)>[
       (
         'n_ciruas',
         'Ciruas',
-        'Kab. Serang · Pusat Kab. Serang',
+        'Kab. Serang · Poros Jl. Raya Jakarta',
         WaypointCategory.business,
-        const Color(0xFF014BAA),
+        Color(0xFF014BAA),
       ),
       (
         'n_pakupatan',
         'Terminal Pakupatan',
         'Kota Serang · Panancangan',
         WaypointCategory.transit,
-        const Color(0xFF014BAA),
+        Color(0xFF014BAA),
       ),
       (
         'n_kramatwatu',
         'Kramatwatu',
-        'Kab. Serang · Koridor Barat Laut',
+        'Kab. Serang · Poros Jl. Raya Cilegon',
         WaypointCategory.commercial,
-        const Color(0xFF052659),
+        Color(0xFF052659),
       ),
       (
         'n_anyer',
         'Pantai Anyer',
         'Kab. Serang · Kawasan Wisata Anyer',
         WaypointCategory.park,
-        const Color(0xFF047857),
+        Color(0xFF047857),
       ),
       (
         'n_ciceri',
         'Ciceri (Mall of Serang)',
-        'Kota Serang · Cipocok Jaya',
+        'Kota Serang · Jl. Jend. Sudirman',
         WaypointCategory.commercial,
-        const Color(0xFF27187E),
+        Color(0xFF27187E),
       ),
       (
         'n_st_serang',
         'Stasiun Serang',
         'Kota Serang · Koridor Kereta',
         WaypointCategory.transit,
-        const Color(0xFF014BAA),
+        Color(0xFF014BAA),
       ),
       (
         'n_pasar_rau',
         'Pasar Induk Rau',
         'Kota Serang · Cimuncang',
         WaypointCategory.commercial,
-        const Color(0xFFD97706),
+        Color(0xFFD97706),
       ),
       (
         'n_cipocok',
         'Cipocok Jaya',
         'Kota Serang · Distrik Cipocok',
         WaypointCategory.business,
-        const Color(0xFF052659),
+        Color(0xFF052659),
       ),
       (
         'n_taktakan',
         'Taktakan',
         'Kota Serang · Distrik Barat',
         WaypointCategory.business,
-        const Color(0xFF5483B3),
+        Color(0xFF5483B3),
       ),
       (
         'n_kasemen',
         'Kasemen & Banten Lama',
         'Kota Serang · Situs Kesultanan',
         WaypointCategory.park,
-        const Color(0xFF047857),
+        Color(0xFF047857),
       ),
       (
         'n_walantaka',
         'Walantaka',
-        'Kota Serang · Stasiun Walantaka',
+        'Kota Serang · Jl. Raya Walantaka',
         WaypointCategory.transit,
-        const Color(0xFF014BAA),
+        Color(0xFF014BAA),
       ),
       (
         'n_curug_kp3b',
         'Curug (KP3B Banten)',
         'Kota Serang · Pemerintahan Banten',
         WaypointCategory.business,
-        const Color(0xFF27187E),
+        Color(0xFF27187E),
       ),
       (
         'n_kragilan',
         'Kragilan',
-        'Kab. Serang · Koridor Industri Timur',
+        'Kab. Serang · Poros Jl. Raya Jakarta',
         WaypointCategory.logistics,
-        const Color(0xFF052659),
+        Color(0xFF052659),
       ),
       (
         'n_cikande',
         'Cikande',
         'Kab. Serang · Kawasan Industri Modern',
         WaypointCategory.logistics,
-        const Color(0xFF27187E),
+        Color(0xFF27187E),
       ),
       (
         'n_bojonegara',
         'Bojonegara',
         'Kab. Serang · Pelabuhan Pesisir Utara',
         WaypointCategory.logistics,
-        const Color(0xFF052659),
+        Color(0xFF052659),
+      ),
+      (
+        'n_pulo_ampel',
+        'Pulo Ampel',
+        'Kab. Serang · Pesisir Salira Utara',
+        WaypointCategory.logistics,
+        Color(0xFF014BAA),
       ),
       (
         'n_baros',
         'Baros',
         'Kab. Serang · Koridor Selatan',
         WaypointCategory.commercial,
-        const Color(0xFFD97706),
+        Color(0xFFD97706),
       ),
       (
         'n_petir',
         'Petir',
         'Kab. Serang · Kec. Petir',
         WaypointCategory.commercial,
-        const Color(0xFF5483B3),
+        Color(0xFF5483B3),
       ),
       (
         'n_pamarayan',
         'Pamarayan',
         'Kab. Serang · Bendungan Pamarayan',
         WaypointCategory.park,
-        const Color(0xFF047857),
+        Color(0xFF047857),
       ),
       (
         'n_untirta',
         'UNTIRTA Sindangsari',
         'Kab. Serang · Kampus Utama Pabuaran',
         WaypointCategory.campus,
-        const Color(0xFF014BAA),
+        Color(0xFF014BAA),
       ),
       (
         'n_uin_banten',
         'UIN SMH Banten',
         'Kota Serang · Kampus Curug',
         WaypointCategory.campus,
-        const Color(0xFF27187E),
+        Color(0xFF27187E),
       ),
       (
         'n_unsera',
         'UNSERA Drangong',
-        'Kota Serang · Jl. Raya Serang-Cilegon',
+        'Kota Serang · Jl. Raya Serang - Cilegon',
         WaypointCategory.campus,
-        const Color(0xFF014BAA),
+        Color(0xFF014BAA),
       ),
       (
         'n_sman1',
         'SMAN 1 Kota Serang',
-        'Kota Serang · Jl. Ahmad Yani',
+        'Kota Serang · Jl. Jend. Ahmad Yani',
         WaypointCategory.school,
-        const Color(0xFF052659),
+        Color(0xFF052659),
       ),
       (
         'n_smkn1',
         'SMKN 1 Kota Serang',
-        'Kota Serang · Cipocok Jaya',
+        'Kota Serang · Jl. KH. Abdul Fatah Hasan',
         WaypointCategory.school,
-        const Color(0xFF5483B3),
+        Color(0xFF5483B3),
       ),
       (
         'n_rsdp',
         'RSUD dr. Dradjat Prawiranegara',
-        'Kota Serang · Rumah Sakit Rujukan',
+        'Kota Serang · Jl. Veteran / Cipare',
         WaypointCategory.hospital,
-        const Color(0xFFB91C1C),
+        Color(0xFFB91C1C),
+      ),
+      (
+        'n_rsud_banten',
+        'RSUD Provinsi Banten',
+        'Kota Serang · Jl. Syech Nawawi Banjarsari',
+        WaypointCategory.hospital,
+        Color(0xFFB91C1C),
       ),
     ];
 
-    final waypoints = waypointDefs.map((def) {
+    _cachedWaypoints = waypointDefs.map((def) {
       final (nodeId, name, district, cat, color) = def;
       final node = nodeById[nodeId]!;
       return Waypoint(
@@ -1768,11 +314,14 @@ class MapGenerator {
         accentColor: color,
       );
     }).toList(growable: false);
+  }
 
+  GeneratedRoadScenario generate({int? seed}) {
+    _ensureDecoded();
     return GeneratedRoadScenario(
-      map: map,
+      map: _cachedOsmBaseMap!,
       initialOriginNodeId: 'n_alun_alun',
-      waypoints: waypoints,
+      waypoints: _cachedWaypoints!,
     );
   }
 }

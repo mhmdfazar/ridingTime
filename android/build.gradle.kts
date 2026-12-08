@@ -17,12 +17,13 @@ subprojects {
 }
 subprojects {
     project.evaluationDependsOn(":app")
+    val resolvedNdk = System.getenv("CI_NDK_VERSION")?.takeIf { it.isNotBlank() } ?: "30.0.16248370"
     plugins.withId("com.android.library") {
         extensions.configure<com.android.build.api.variant.LibraryAndroidComponentsExtension>(
             "androidComponents"
         ) {
             finalizeDsl { extension ->
-                extension.ndkVersion = "30.0.16248370"
+                extension.ndkVersion = resolvedNdk
             }
         }
     }

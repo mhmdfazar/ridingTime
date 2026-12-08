@@ -1564,7 +1564,7 @@ class _SystemSummaryLedger extends StatelessWidget {
             child: _LedgerMetricCell(
               label: 'Total Jarak',
               value:
-                  '${controller.cumulativeDistanceKm.toStringAsFixed(2)} km',
+                  '${controller.activeRouteDistanceKm.toStringAsFixed(2)} km',
               icon: Icons.route_rounded,
               iconColor: palette.brandPrimary,
               compact: isCompact,

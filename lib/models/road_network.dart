@@ -78,13 +78,12 @@ LatLng lerpLatLng(LatLng a, LatLng b, double t) {
 /// mulus tanpa sudut patah/tajam (termasuk sebagai fallback ketika OSRM offline).
 List<LatLng> smoothCatmullRomPolyline(
   List<LatLng> points, {
-  int samplesPerSegment = 8,
+  int samplesPerSegment = 6,
 }) {
   if (points.length < 3 || samplesPerSegment <= 1) {
     return List<LatLng>.from(points);
   }
 
-  // Buang titik duplikat berurutan agar parameter t tidak bernilai nol.
   final clean = <LatLng>[points.first];
   for (int i = 1; i < points.length; i++) {
     final prev = clean.last;
@@ -121,7 +120,6 @@ List<LatLng> smoothCatmullRomPolyline(
     final p2 = clean[i + 1];
     final p3 = (i + 2 < clean.length) ? clean[i + 2] : clean[i + 1];
 
-    // Untuk segmen ujung, duplikat titik virtual linier agar ujung tidak melengkung balik.
     final v0 = i == 0
         ? LatLng(
             2 * p1.latitude - p2.latitude,
@@ -154,7 +152,7 @@ List<LatLng> smoothCatmullRomPolyline(
   return out;
 }
 
-/// Jenis kelas jalan raya khusus rute pengendara motor di wilayah Kota & Kab. Serang.
+/// Jenis kelas jalan raya pada jaringan Kota & Kabupaten Serang.
 enum RoadClass {
   /// Jalan raya utama lintas kecamatan / arteri nasional & provinsi.
   arterial,
@@ -162,26 +160,26 @@ enum RoadClass {
   /// Jalan protokol kota & penghubung distrik.
   avenue,
 
-  /// Jalan kolektor sekunder / penghubung lingkungan.
+  /// Jalan kolektor sekunder / penghubung lingkungan & cabang Goal State.
   street,
 }
 
 /// Kondisi lalu lintas saat ini pada sebuah ruas jalan.
 enum RoadTraffic {
-  /// Arus lancar (pengali biaya normal / optimal).
+  /// Arus lancar (pengali biaya 1.0 = jarak jalan nyata murni).
   lancar,
 
-  /// Arus padat merayap (pengali biaya sedang).
+  /// Arus padat merayap (pengali biaya 1.55).
   sedang,
 
-  /// Macet berat / hambatan (pengali biaya tinggi).
+  /// Macet berat / hambatan (pengali biaya 2.85).
   padat,
 
   /// Jalan ditutup sementara (tidak dapat dilalui A*).
   blocked,
 }
 
-/// Simpul persimpangan atau lokasi geografis nyata dalam graf jalan Kota & Kab. Serang.
+/// Simpul persimpangan jalan utama atau cabang Goal State dalam graf Kota & Kab. Serang.
 @immutable
 class RoadNode {
   const RoadNode({
@@ -190,6 +188,7 @@ class RoadNode {
     this.label,
     this.district,
     this.isMajorIntersection = false,
+    this.isBranchLeaf = false,
   });
 
   final String id;
@@ -197,21 +196,28 @@ class RoadNode {
   final String? label;
   final String? district;
   final bool isMajorIntersection;
+
+  /// True bila node ini adalah lokasi cabang Goal State di samping jalan utama
+  /// sehingga jalur lintas utama tidak ikut belok masuk ke sini.
+  final bool isBranchLeaf;
 }
 
-/// Ruas jalan geografis nyata yang menghubungkan dua [RoadNode] beserta titik lengkung jalan.
+/// Ruas jalan geografis nyata yang menghubungkan dua [RoadNode] dan menyimpan
+/// daftar koordinat jalan raya asli [geometry] dari `fromNodeId` ke `toNodeId`.
 @immutable
 class RoadEdge {
-  const RoadEdge({
+  RoadEdge({
     required this.id,
     required this.fromNodeId,
     required this.toNodeId,
     required this.roadClass,
     required this.traffic,
-    required this.distanceKm,
+    required List<LatLng> geometry,
+    double? distanceKm,
     this.roadName = 'Jalan Raya Serang',
-    this.shapePoints = const <LatLng>[],
-  });
+    this.isOsrmSnapped = false,
+  }) : geometry = List<LatLng>.unmodifiable(geometry),
+       distanceKm = distanceKm ?? RoadNetworkMap.computePolylineKm(geometry);
 
   final String id;
   final String fromNodeId;
@@ -219,41 +225,36 @@ class RoadEdge {
   final RoadClass roadClass;
   final RoadTraffic traffic;
 
-  /// Jarak aktual ruas jalan dalam kilometer (dihitung via rumus Haversine).
+  /// Daftar koordinat jalan raya nyata dari `fromNodeId` menuju `toNodeId`.
+  final List<LatLng> geometry;
+
+  /// Total panjang jalan nyata sepanjang [geometry] dalam kilometer (Haversine).
   final double distanceKm;
 
   final String roadName;
 
-  /// Titik penghubung tambahan di antara [fromNodeId] dan [toNodeId] agar polyline
-  /// mengikuti belokan jalan raya nyata.
-  final List<LatLng> shapePoints;
+  /// Bernilai true jika [geometry] sudah diperbarui dari data OSRM per-edge.
+  final bool isOsrmSnapped;
 
   bool get isTraversable => traffic != RoadTraffic.blocked;
 
-  /// Faktor pengali biaya A* berdasarkan kelas jalan dan kondisi lalu lintas.
+  /// Pengali biaya lalu lintas A* (`>= 1.0`) agar `edgeWeight >= geometryLength >= haversine`,
+  /// menjamin heuristik Haversine `h(n)` selalu **admissible** dan **consistent**.
   double get costMultiplier {
-    final baseClassFactor = switch (roadClass) {
-      RoadClass.arterial => 0.85,
-      RoadClass.avenue => 1.0,
-      RoadClass.street => 1.18,
-    };
-
-    final trafficFactor = switch (traffic) {
+    return switch (traffic) {
       RoadTraffic.lancar => 1.0,
-      RoadTraffic.sedang => 1.65,
-      RoadTraffic.padat => 3.10,
+      RoadTraffic.sedang => 1.55,
+      RoadTraffic.padat => 2.85,
       RoadTraffic.blocked => double.infinity,
     };
-
-    return baseClassFactor * trafficFactor;
   }
 
   /// Estimasi kecepatan rata-rata pengendara motor (km/jam) di ruas jalan ini.
   double get estimatedSpeedKmh {
     final baseSpeed = switch (roadClass) {
-      RoadClass.arterial => 54.0,
-      RoadClass.avenue => 42.0,
-      RoadClass.street => 32.0,
+      RoadClass.arterial => 52.0,
+      RoadClass.avenue => 40.0,
+      RoadClass.street => 30.0,
     };
 
     return switch (traffic) {
@@ -271,52 +272,32 @@ class RoadEdge {
     RoadTraffic.blocked => 'Ditutup',
   };
 
-  /// Mengembalikan daftar titik geografis terurut sepanjang ruas jalan ini.
-  List<LatLng> geometryPoints(
-    LatLng fromPos,
-    LatLng toPos, {
-    bool reversed = false,
-  }) {
-    final ordered = <LatLng>[fromPos, ...shapePoints, toPos];
-    return reversed ? ordered.reversed.toList(growable: false) : ordered;
+  /// Mengembalikan daftar titik jalan nyata [geometry] sesuai arah tempuh
+  /// (dibalik bila perjalanan dimulai dari `toNodeId` menuju `fromNodeId`).
+  List<LatLng> geometryForDirection({bool reversed = false}) {
+    return reversed ? geometry.reversed.toList(growable: false) : geometry;
   }
 
-  /// Menghasilkan sampel titik halus di sepanjang ruas untuk animasi rider 60fps.
-  List<LatLng> samplePoints(
-    LatLng fromPos,
-    LatLng toPos, {
-    bool reversed = false,
-    int subSegments = 6,
-  }) {
-    final base = geometryPoints(fromPos, toPos, reversed: reversed);
-    if (base.length < 2) return base;
-    final out = <LatLng>[base.first];
-    for (int i = 0; i < base.length - 1; i++) {
-      final a = base[i];
-      final b = base[i + 1];
-      for (int s = 1; s <= subSegments; s++) {
-        out.add(lerpLatLng(a, b, s / subSegments));
-      }
+  /// Menghitung titik tengah geometris sepanjang [geometry] untuk indikator hambatan.
+  LatLng get midpoint {
+    if (geometry.isEmpty) return SerangGeoBounds.center;
+    if (geometry.length == 1) return geometry.first;
+    if (geometry.length == 2) {
+      return lerpLatLng(geometry.first, geometry.last, 0.5);
     }
-    return out;
+    return geometry[geometry.length ~/ 2];
   }
 
-  /// Menghitung titik tengah geometris ruas jalan untuk penempatan indikator hambatan.
-  LatLng midpoint(LatLng fromPos, LatLng toPos) {
-    final pts = geometryPoints(fromPos, toPos);
-    if (pts.length == 2) {
-      return lerpLatLng(pts.first, pts.last, 0.5);
+  /// Menghitung jarak terdekat (km) dari sebuah titik sentuh [tap] ke geometri ruas jalan ini.
+  double distanceToLatLngKm(LatLng tap) {
+    if (geometry.length < 2) {
+      return geometry.isEmpty
+          ? double.infinity
+          : haversineDistanceKm(tap, geometry.first);
     }
-    final midIdx = pts.length ~/ 2;
-    return pts[midIdx];
-  }
-
-  /// Menghitung jarak terdekat (km) dari sebuah titik sentuh [tap] ke ruas jalan ini.
-  double distanceToLatLngKm(LatLng tap, LatLng fromPos, LatLng toPos) {
-    final pts = geometryPoints(fromPos, toPos);
     double minDist = double.infinity;
-    for (int i = 0; i < pts.length - 1; i++) {
-      final d = _pointToSegmentKm(tap, pts[i], pts[i + 1]);
+    for (int i = 0; i < geometry.length - 1; i++) {
+      final d = _pointToSegmentKm(tap, geometry[i], geometry[i + 1]);
       if (d < minDist) minDist = d;
     }
     return minDist;
@@ -335,16 +316,24 @@ class RoadEdge {
     return haversineDistanceKm(p, proj);
   }
 
-  RoadEdge copyWith({RoadTraffic? traffic}) {
+  RoadEdge copyWith({
+    RoadTraffic? traffic,
+    List<LatLng>? geometry,
+    bool? isOsrmSnapped,
+  }) {
+    final nextGeom = geometry ?? this.geometry;
     return RoadEdge(
       id: id,
       fromNodeId: fromNodeId,
       toNodeId: toNodeId,
       roadClass: roadClass,
       traffic: traffic ?? this.traffic,
-      distanceKm: distanceKm,
+      geometry: nextGeom,
+      distanceKm: geometry != null
+          ? RoadNetworkMap.computePolylineKm(nextGeom)
+          : distanceKm,
       roadName: roadName,
-      shapePoints: shapePoints,
+      isOsrmSnapped: isOsrmSnapped ?? this.isOsrmSnapped,
     );
   }
 }
@@ -395,6 +384,20 @@ class RoadNetworkMap {
     );
   }
 
+  RoadNetworkMap withUpdatedEdges(Map<String, RoadEdge> updatesById) {
+    if (updatesById.isEmpty) return this;
+    final nextEdges = [
+      for (final e in edges) updatesById[e.id] ?? e,
+    ];
+    return RoadNetworkMap(
+      center: center,
+      southWestBound: southWestBound,
+      northEastBound: northEastBound,
+      nodes: nodes,
+      edges: nextEdges,
+    );
+  }
+
   static Map<String, List<RoadEdge>> _buildAdjacency(
     List<RoadNode> nodes,
     List<RoadEdge> edges,
@@ -409,13 +412,14 @@ class RoadNetworkMap {
     return adj;
   }
 
-  /// Menghitung total panjang Haversine (km) dari daftar koordinat [LatLng].
+  /// Menghitung total panjang jalan nyata (km) sepanjang [points] dengan menjumlahkan
+  /// jarak Haversine antar pasangan titik berurutan.
   static double computePolylineKm(List<LatLng> points) {
-    if (points.length < 2) return 0.05;
+    if (points.length < 2) return 0.0005;
     double total = 0.0;
     for (int i = 0; i < points.length - 1; i++) {
       total += haversineDistanceKm(points[i], points[i + 1]);
     }
-    return math.max(0.05, total);
+    return math.max(0.0005, total);
   }
 }

@@ -7,7 +7,7 @@ plugins {
 android {
     namespace = "com.ridingtime.riding_time"
     compileSdk = 35
-    ndkVersion = "30.0.16248370"
+    ndkVersion = System.getenv("CI_NDK_VERSION")?.takeIf { it.isNotBlank() } ?: "30.0.16248370"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

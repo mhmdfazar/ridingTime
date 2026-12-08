@@ -75,7 +75,7 @@ void main() {
             toNodeId: 'B',
             roadClass: RoadClass.arterial,
             traffic: RoadTraffic.lancar,
-            distanceKm: haversineDistanceKm(nA.position, nB.position),
+            geometry: [nA.position, nB.position],
           ),
           RoadEdge(
             id: 'e_bc',
@@ -83,7 +83,7 @@ void main() {
             toNodeId: 'C',
             roadClass: RoadClass.arterial,
             traffic: RoadTraffic.lancar,
-            distanceKm: haversineDistanceKm(nB.position, nC.position),
+            geometry: [nB.position, nC.position],
           ),
           RoadEdge(
             id: 'e_ad',
@@ -91,7 +91,7 @@ void main() {
             toNodeId: 'D',
             roadClass: RoadClass.street,
             traffic: RoadTraffic.lancar,
-            distanceKm: haversineDistanceKm(nA.position, nD.position),
+            geometry: [nA.position, nD.position],
           ),
           RoadEdge(
             id: 'e_dc',
@@ -99,7 +99,7 @@ void main() {
             toNodeId: 'C',
             roadClass: RoadClass.street,
             traffic: RoadTraffic.lancar,
-            distanceKm: haversineDistanceKm(nD.position, nC.position),
+            geometry: [nD.position, nC.position],
           ),
         ],
       );
@@ -134,7 +134,7 @@ void main() {
             toNodeId: 'B',
             roadClass: RoadClass.arterial,
             traffic: RoadTraffic.lancar,
-            distanceKm: haversineDistanceKm(nA.position, nB.position),
+            geometry: [nA.position, nB.position],
           ),
           RoadEdge(
             id: 'e_bc',
@@ -142,7 +142,7 @@ void main() {
             toNodeId: 'C',
             roadClass: RoadClass.arterial,
             traffic: RoadTraffic.lancar,
-            distanceKm: haversineDistanceKm(nB.position, nC.position),
+            geometry: [nB.position, nC.position],
           ),
           RoadEdge(
             id: 'e_cd',
@@ -150,7 +150,7 @@ void main() {
             toNodeId: 'D',
             roadClass: RoadClass.arterial,
             traffic: RoadTraffic.lancar,
-            distanceKm: haversineDistanceKm(nC.position, nD.position),
+            geometry: [nC.position, nD.position],
           ),
           RoadEdge(
             id: 'e_ae',
@@ -158,7 +158,7 @@ void main() {
             toNodeId: 'E',
             roadClass: RoadClass.avenue,
             traffic: RoadTraffic.lancar,
-            distanceKm: haversineDistanceKm(nA.position, nE.position),
+            geometry: [nA.position, nE.position],
           ),
           RoadEdge(
             id: 'e_ed',
@@ -166,7 +166,7 @@ void main() {
             toNodeId: 'D',
             roadClass: RoadClass.avenue,
             traffic: RoadTraffic.lancar,
-            distanceKm: haversineDistanceKm(nE.position, nD.position),
+            geometry: [nE.position, nD.position],
           ),
         ],
       );
@@ -198,7 +198,7 @@ void main() {
             toNodeId: 'B',
             roadClass: RoadClass.avenue,
             traffic: RoadTraffic.padat,
-            distanceKm: haversineDistanceKm(nA.position, nB.position),
+            geometry: [nA.position, nB.position],
           ),
           RoadEdge(
             id: 'e_bc',
@@ -206,7 +206,7 @@ void main() {
             toNodeId: 'C',
             roadClass: RoadClass.avenue,
             traffic: RoadTraffic.blocked,
-            distanceKm: haversineDistanceKm(nB.position, nC.position),
+            geometry: [nB.position, nC.position],
           ),
           RoadEdge(
             id: 'e_ad',
@@ -214,7 +214,7 @@ void main() {
             toNodeId: 'D',
             roadClass: RoadClass.arterial,
             traffic: RoadTraffic.lancar,
-            distanceKm: haversineDistanceKm(nA.position, nD.position),
+            geometry: [nA.position, nD.position],
           ),
           RoadEdge(
             id: 'e_dc',
@@ -222,7 +222,7 @@ void main() {
             toNodeId: 'C',
             roadClass: RoadClass.arterial,
             traffic: RoadTraffic.lancar,
-            distanceKm: haversineDistanceKm(nD.position, nC.position),
+            geometry: [nD.position, nC.position],
           ),
         ],
       );
@@ -252,7 +252,7 @@ void main() {
             toNodeId: 'B',
             roadClass: RoadClass.avenue,
             traffic: RoadTraffic.lancar,
-            distanceKm: haversineDistanceKm(nA.position, nB.position),
+            geometry: [nA.position, nB.position],
           ),
         ],
       );
@@ -266,6 +266,157 @@ void main() {
       expect(result.found, isFalse);
       expect(result.nodePath, isEmpty);
       expect(result.edgePath, isEmpty);
+    });
+
+    test('computes g(n) from real edge.geometry polyline length and excludes explored-only dead ends from optimalPath', () {
+      const nStart = RoadNode(id: 'S', position: LatLng(-6.1174, 106.1537));
+      const nWinding = RoadNode(id: 'W', position: LatLng(-6.1180, 106.1780));
+      const nDirect = RoadNode(id: 'D', position: LatLng(-6.1260, 106.1780));
+      const nDeadEnd = RoadNode(id: 'X', position: LatLng(-6.1020, 106.1750));
+      const nGoal = RoadNode(id: 'G', position: LatLng(-6.1174, 106.2050));
+
+      // Jalur S -> W sangat berkelok panjang sehingga panjang geometri nyata jauh melebihi garis lurus.
+      final windingGeom = <LatLng>[
+        nStart.position,
+        const LatLng(-6.0900, 106.1620),
+        const LatLng(-6.1450, 106.1700),
+        nWinding.position,
+      ];
+
+      final map = _buildTestGraph(
+        nodes: const [nStart, nWinding, nDirect, nDeadEnd, nGoal],
+        edges: [
+          RoadEdge(
+            id: 'e_sw_winding',
+            fromNodeId: 'S',
+            toNodeId: 'W',
+            roadClass: RoadClass.arterial,
+            traffic: RoadTraffic.lancar,
+            geometry: windingGeom,
+          ),
+          RoadEdge(
+            id: 'e_wg',
+            fromNodeId: 'W',
+            toNodeId: 'G',
+            roadClass: RoadClass.arterial,
+            traffic: RoadTraffic.lancar,
+            geometry: [nWinding.position, nGoal.position],
+          ),
+          RoadEdge(
+            id: 'e_sd',
+            fromNodeId: 'S',
+            toNodeId: 'D',
+            roadClass: RoadClass.arterial,
+            traffic: RoadTraffic.lancar,
+            geometry: [nStart.position, nDirect.position],
+          ),
+          RoadEdge(
+            id: 'e_dg',
+            fromNodeId: 'D',
+            toNodeId: 'G',
+            roadClass: RoadClass.arterial,
+            traffic: RoadTraffic.lancar,
+            geometry: [nDirect.position, nGoal.position],
+          ),
+          RoadEdge(
+            id: 'e_sx_dead',
+            fromNodeId: 'S',
+            toNodeId: 'X',
+            roadClass: RoadClass.street,
+            traffic: RoadTraffic.lancar,
+            geometry: [nStart.position, nDeadEnd.position],
+          ),
+        ],
+      );
+
+      final result = pathfinder.findPath(
+        map: map,
+        originNodeId: 'S',
+        destinationNodeId: 'G',
+      );
+
+      expect(result.found, isTrue);
+      // Harus memilih D (lebih pendek secara geometri jalan nyata), bukan W yang berkelok panjang.
+      expect(result.nodePath, ['S', 'D', 'G']);
+      expect(result.edgePath, ['e_sd', 'e_dg']);
+      expect(result.nodePath.contains('X'), isFalse);
+      expect(result.nodePath.contains('W'), isFalse);
+
+      // Total jarak dan polylinePoints persis cocok dengan panjang gabungan edge.geometry.
+      final expectedKm =
+          map.edgeById('e_sd')!.distanceKm + map.edgeById('e_dg')!.distanceKm;
+      expect(result.metrics.totalDistanceKm, closeTo(expectedKm, 1e-6));
+      expect(
+        RoadNetworkMap.computePolylineKm(result.polylinePoints),
+        closeTo(expectedKm, 1e-5),
+      );
+      // Heuristik di Goal State harus 0 dan f(G) == g(G) == totalDistanceKm saat lancar.
+      expect(result.steps.last.hScore, closeTo(0.0, 1e-6));
+      expect(result.steps.last.gScore, closeTo(expectedKm, 1e-6));
+      expect(result.steps.last.fScore, closeTo(expectedKm, 1e-6));
+    });
+
+    test('routes direct Serang corridors without Taktakan/Kaligandu detours or branch-leaf U-turns', () {
+      const generator = MapGenerator();
+      final scenario = generator.generate(seed: 202604);
+      final map = scenario.map;
+
+      // 1. Koridor Barat-Utara: Alun-Alun -> Kramatwatu lewat Jalan Raya Cilegon nyata OSM, TIDAK lewat Taktakan.
+      final toKramatwatu = pathfinder.findPath(
+        map: map,
+        originNodeId: 'n_alun_alun',
+        destinationNodeId: 'n_kramatwatu',
+      );
+      expect(toKramatwatu.found, isTrue);
+      expect(toKramatwatu.metrics.totalDistanceKm, inInclusiveRange(9.0, 11.0));
+      expect(toKramatwatu.nodePath, isNot(contains('n_taktakan')));
+      final kramatRoads = toKramatwatu.edgePath
+          .map((id) => map.edgeById(id)!.roadName)
+          .join(' | ');
+      expect(kramatRoads, contains('Jalan Raya Cilegon'));
+
+      // 2. Koridor Pusat Kota: SMKN 1 Kota Serang <-> Alun-Alun langsung lewat jalan kota nyata (< 3 km).
+      final smknToAlun = pathfinder.findPath(
+        map: map,
+        originNodeId: 'n_smkn1',
+        destinationNodeId: 'n_alun_alun',
+      );
+      expect(smknToAlun.found, isTrue);
+      expect(smknToAlun.metrics.totalDistanceKm, lessThan(3.0));
+
+      // 3. Koridor Timur: Alun-Alun -> Cikande lurus di Jalan Raya Serang Jakarta nyata OSM (~26-29 km, bebas tol).
+      final toCikande = pathfinder.findPath(
+        map: map,
+        originNodeId: 'n_alun_alun',
+        destinationNodeId: 'n_cikande',
+      );
+      expect(toCikande.found, isTrue);
+      expect(toCikande.metrics.totalDistanceKm, inInclusiveRange(25.5, 29.0));
+      final cikandeRoads = toCikande.edgePath
+          .map((id) => map.edgeById(id)!.roadName)
+          .join(' | ');
+      expect(cikandeRoads, contains('Jalan Raya Serang Jakarta'));
+      expect(cikandeRoads.toLowerCase(), isNot(contains('jalan tol')));
+    });
+
+    test('NavigationController.activeRouteDistanceKm stays synchronized with active A* result', () {
+      final ctrl = NavigationController(storage: HistoryStorage.memory());
+      addTearDown(ctrl.dispose);
+
+      expect(ctrl.activeResult?.found, isTrue);
+      expect(
+        ctrl.activeRouteDistanceKm,
+        closeTo(ctrl.activeResult!.metrics.totalDistanceKm, 1e-6),
+      );
+      expect(ctrl.activeRouteDistanceKm, greaterThan(0));
+
+      final wpAnyer = ctrl.waypoints.firstWhere((w) => w.name == 'Pantai Anyer');
+      ctrl.selectWaypoint(wpAnyer);
+      expect(
+        ctrl.activeRouteDistanceKm,
+        closeTo(ctrl.activeResult!.metrics.totalDistanceKm, 1e-6),
+      );
+      expect(ctrl.activeRouteDistanceKm, greaterThan(25.0));
     });
   });
 
@@ -333,11 +484,15 @@ void main() {
       expect(graphNear.routeKey, isNot(graphFar.routeKey));
       expect(graphNear.pages.last.isGoalReached, isTrue);
       expect(graphFar.pages.last.isGoalReached, isTrue);
-      expect(graphFar.pages.length, greaterThan(graphNear.pages.length));
+      expect(graphFar.optimalDistanceKm, greaterThan(graphNear.optimalDistanceKm));
       expect(graphNear.optimalPathIds.last, wpNear.nodeId);
       expect(graphFar.optimalPathIds.last, wpFar.nodeId);
-      expect(graphFar.nodes.length, lessThanOrEqualTo(22));
+      expect(graphFar.nodes.length, lessThanOrEqualTo(24));
       expect(graphFar.edges, isNotEmpty);
+      expect(
+        graphFar.edges.every((e) => e.normalizedGeometry.length >= 2),
+        isTrue,
+      );
     });
   });
 

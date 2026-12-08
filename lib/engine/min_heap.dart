@@ -1,5 +1,5 @@
 /// Implementasi struktur data Binary Min-Heap berkinerja tinggi O(log n)
-/// untuk priority queue pada mesin pencarian jalur A*.
+/// untuk priority queue Open List pada mesin pencarian jalur A*.
 class MinHeap<T> {
   MinHeap(this._compare);
 
@@ -9,6 +9,14 @@ class MinHeap<T> {
   bool get isEmpty => _items.isEmpty;
   bool get isNotEmpty => _items.isNotEmpty;
   int get length => _items.length;
+
+  /// Mengintip elemen dengan prioritas terkecil tanpa menghapusnya.
+  T get peek {
+    if (_items.isEmpty) {
+      throw StateError('Cannot peek an empty MinHeap.');
+    }
+    return _items.first;
+  }
 
   /// Menambahkan elemen baru ke dalam heap dan menjaga properti min-heap.
   void push(T item) {

@@ -149,6 +149,8 @@ void main() {
       expect(find.byType(RoadMapCanvas), findsOneWidget);
       expect(find.byType(FlutterMap), findsOneWidget);
       expect(find.byType(TileLayer), findsOneWidget);
+      // Pastikan pengecekan jalur realtime tidak memakai titik-titik (CircleLayer).
+      expect(find.byType(CircleLayer), findsNothing);
       expect(find.byType(AStarFormulaSummaryCard), findsOneWidget);
       expect(find.text('Rumus Penyelesaian A*'), findsOneWidget);
       expect(find.text('Daftar Goal State Serang'), findsOneWidget);
@@ -181,6 +183,11 @@ void main() {
       await tester.tap(find.text('Terminal Pakupatan').first);
       await tester.pump(const Duration(milliseconds: 120));
       expect(controller.selectedWaypoint?.name, 'Terminal Pakupatan');
+
+      // Verifikasi indikator "Total Jarak" di bilah atas sinkron dengan jarak rute A* aktif.
+      final expectedTopDist =
+          '${controller.activeRouteDistanceKm.toStringAsFixed(2)} km';
+      expect(find.text(expectedTopDist), findsWidgets);
 
       await tester.tap(find.text('Mulai Perjalanan'));
       await tester.pump(const Duration(milliseconds: 120));

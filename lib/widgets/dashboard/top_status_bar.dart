@@ -98,7 +98,7 @@ class TopStatusBar extends StatelessWidget {
                           child: _StatPill(
                             label: 'Total Jarak',
                             value:
-                                '${controller.cumulativeDistanceKm.toStringAsFixed(2)} km',
+                                '${controller.activeRouteDistanceKm.toStringAsFixed(2)} km',
                             dotColor: palette.brandSecondary,
                             compact: true,
                           ),
@@ -155,7 +155,7 @@ class TopStatusBar extends StatelessWidget {
                           _StatPill(
                             label: 'Total Jarak',
                             value:
-                                '${controller.cumulativeDistanceKm.toStringAsFixed(2)} km',
+                                '${controller.activeRouteDistanceKm.toStringAsFixed(2)} km',
                             dotColor: palette.brandSecondary,
                           ),
                           const SizedBox(width: 8),

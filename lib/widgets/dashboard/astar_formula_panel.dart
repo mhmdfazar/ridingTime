@@ -622,10 +622,9 @@ class _MapStyledGraphCardState extends State<_MapStyledGraphCard> {
   String _fittedRouteKey = '';
 
   Size get _virtualBoardSize {
-    final n = widget.graph.nodes.length;
-    final w = (540.0 + n * 16.0).clamp(580.0, 860.0);
-    final h = (380.0 + n * 12.0).clamp(400.0, 600.0);
-    return Size(w, h);
+    final spineCount = math.max(5, widget.graph.optimalPathIds.length);
+    final w = (200.0 + spineCount * 92.0).clamp(660.0, 2180.0);
+    return Size(w, 480.0);
   }
 
   @override
@@ -638,11 +637,16 @@ class _MapStyledGraphCardState extends State<_MapStyledGraphCard> {
     final vp = overrideViewport ?? _viewportSize;
     if (vp.width <= 0 || vp.height <= 0) return;
     final board = _virtualBoardSize;
-    final fitScale = math
-        .min(vp.width / board.width, vp.height / board.height)
-        .clamp(0.42, 1.15);
-    final tx = (vp.width - board.width * fitScale) / 2;
-    final ty = (vp.height - board.height * fitScale) / 2;
+    final rawFit = math.min(vp.width / board.width, vp.height / board.height);
+    // Untuk graf rute panjang (lebar > 1100 px), jaga skala tetap terbaca nyaman
+    // lalu pengguna bisa menggeser (pan) mulus ke kanan menuju Goal State.
+    final fitScale = board.width > 1100
+        ? math.max(rawFit, 0.72).clamp(0.55, 1.10)
+        : rawFit.clamp(0.45, 1.15);
+    final scaledW = board.width * fitScale;
+    final scaledH = board.height * fitScale;
+    final tx = scaledW <= vp.width ? (vp.width - scaledW) / 2 : 12.0;
+    final ty = (vp.height - scaledH) / 2;
     _transformController.value = Matrix4.identity()
       ..translateByDouble(tx, ty, 0.0, 1.0)
       ..scaleByDouble(fitScale, fitScale, fitScale, 1.0);
@@ -1158,7 +1162,7 @@ class _DynamicFormulaAndTableCard extends StatelessWidget {
                     const SizedBox(height: 5),
                     Text(
                       '• Rute aktif: ${graph.originName} (Start State) → ${graph.destinationName} (Goal State)\n'
-                      '• g(n) = Akumulasi jarak Haversine (km) × bobot kelas jalan & lalu lintas\n'
+                      '• g(n) = Akumulasi panjang geometri jalan nyata (km) × bobot lalu lintas\n'
                       '• h(n) = Estimasi heuristik garis lurus Haversine (km) menuju Goal State ${graph.destinationName}',
                       style: TextStyle(
                         fontSize: 11.5,
@@ -1523,11 +1527,19 @@ class _MapThemedDynamicGraphPainter extends CustomPainter {
 
     const nodeRadius = 17.5;
 
-    // 2. Gambar ruas jaringan jalan non-tol dengan casing peta.
+    // 2. Gambar ruas jaringan jalan mengikuti lekukan edge.geometry nyata (bukan garis lurus).
     for (final edge in graph.edges) {
       final p1 = posMap[edge.fromId];
       final p2 = posMap[edge.toId];
       if (p1 == null || p2 == null) continue;
+
+      final curvePts = edge.normalizedGeometry.length >= 2
+          ? edge.normalizedGeometry.map(toCanvas).toList(growable: false)
+          : <Offset>[p1, p2];
+      final edgePath = Path()..moveTo(curvePts.first.dx, curvePts.first.dy);
+      for (int i = 1; i < curvePts.length; i++) {
+        edgePath.lineTo(curvePts[i].dx, curvePts[i].dy);
+      }
 
       final k1 = '${edge.fromId}->${edge.toId}';
       final k2 = '${edge.toId}->${edge.fromId}';
@@ -1538,16 +1550,17 @@ class _MapThemedDynamicGraphPainter extends CustomPainter {
       final isIgnored =
           page.ignoredEdgeKeys.contains(k1) || page.ignoredEdgeKeys.contains(k2);
 
-      // Casing dasar jalan peta
-      canvas.drawLine(
-        p1,
-        p2,
+      // Casing dasar jalan peta melengkung mengikuti geometri jalan asli
+      canvas.drawPath(
+        edgePath,
         Paint()
+          ..style = PaintingStyle.stroke
           ..color = palette.mapRoadCasing.withValues(
             alpha: isOptimal ? 0.9 : 0.55,
           )
           ..strokeWidth = isOptimal ? 7.5 : (isActiveTree ? 5.6 : 4.2)
-          ..strokeCap = StrokeCap.round,
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
       );
 
       final Color coreColor;
@@ -1573,27 +1586,32 @@ class _MapThemedDynamicGraphPainter extends CustomPainter {
       }
 
       if (isIgnored && !isOptimal && !isActiveTree) {
-        _drawDashedLine(canvas, p1, p2, coreColor, coreWidth);
+        _drawDashedPolyline(canvas, curvePts, coreColor, coreWidth);
       } else {
-        canvas.drawLine(
-          p1,
-          p2,
+        canvas.drawPath(
+          edgePath,
           Paint()
+            ..style = PaintingStyle.stroke
             ..color = coreColor
             ..strokeWidth = coreWidth
-            ..strokeCap = StrokeCap.round,
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round,
         );
       }
 
-      // Label bobot km untuk ruas optimal atau ruas pohon aktif
+      // Label bobot km ditempatkan rapi di tengah kurva tanpa bertabrakan dengan label simpul
       if (isOptimal || isActiveTree) {
-        final mid = Offset((p1.dx + p2.dx) / 2, (p1.dy + p2.dy) / 2);
+        final rawMid = curvePts.length == 2
+            ? Offset((curvePts.first.dx + curvePts.last.dx) / 2, (curvePts.first.dy + curvePts.last.dy) / 2)
+            : curvePts[curvePts.length ~/ 2];
+        final isHorizontalSpine = (curvePts.first.dy - curvePts.last.dy).abs() < 4.0;
+        final mid = isHorizontalSpine ? rawMid.translate(0, -13) : rawMid;
         final tp = TextPainter(
           text: TextSpan(
             text: edge.weightedCostKm.toStringAsFixed(1),
             style: TextStyle(
               fontFamily: 'Outfit',
-              fontSize: 9.2,
+              fontSize: 9.4,
               fontWeight: FontWeight.w800,
               color: isOptimal ? palette.statusSuccess : palette.textPrimary,
             ),
@@ -1603,14 +1621,14 @@ class _MapThemedDynamicGraphPainter extends CustomPainter {
         final pill = RRect.fromRectAndRadius(
           Rect.fromCenter(
             center: mid,
-            width: tp.width + 7,
+            width: tp.width + 8,
             height: tp.height + 3,
           ),
           const Radius.circular(5),
         );
         canvas.drawRRect(
           pill,
-          Paint()..color = palette.cardBg.withValues(alpha: 0.92),
+          Paint()..color = palette.cardBg.withValues(alpha: 0.94),
         );
         tp.paint(canvas, Offset(mid.dx - tp.width / 2, mid.dy - tp.height / 2));
       }
@@ -1698,6 +1716,44 @@ class _MapThemedDynamicGraphPainter extends CustomPainter {
         ),
       );
 
+      // Nama lokasi singkat di bawah lingkaran simpul agar graf mudah dipahami saat presentasi
+      final shortName = _compactNodeLabel(node.label);
+      final namePainter = TextPainter(
+        text: TextSpan(
+          text: shortName,
+          style: TextStyle(
+            fontFamily: 'Outfit',
+            fontSize: 8.6,
+            fontWeight: (node.isOrigin || node.isGoal || isSelected)
+                ? FontWeight.w700
+                : FontWeight.w600,
+            color: (node.isOrigin || node.isGoal)
+                ? palette.textPrimary
+                : palette.textSecondary,
+          ),
+        ),
+        maxLines: 1,
+        ellipsis: '…',
+        textDirection: TextDirection.ltr,
+      )..layout(maxWidth: 82);
+      final nameOffsetY = center.dy + nodeRadius + 5;
+      final namePill = RRect.fromRectAndRadius(
+        Rect.fromCenter(
+          center: Offset(center.dx, nameOffsetY + namePainter.height / 2),
+          width: namePainter.width + 7,
+          height: namePainter.height + 3,
+        ),
+        const Radius.circular(5),
+      );
+      canvas.drawRRect(
+        namePill,
+        Paint()..color = palette.cardBg.withValues(alpha: 0.88),
+      );
+      namePainter.paint(
+        canvas,
+        Offset(center.dx - namePainter.width / 2, nameOffsetY),
+      );
+
       // Pill f(n) di atas node yang sedang dipilih pada halaman aktif
       if (isSelected) {
         final fTag = TextPainter(
@@ -1733,25 +1789,43 @@ class _MapThemedDynamicGraphPainter extends CustomPainter {
     }
   }
 
-  void _drawDashedLine(
+  String _compactNodeLabel(String raw) {
+    final cleaned = raw
+        .replaceFirst('Simpang ', '')
+        .replaceFirst('Terminal ', '')
+        .replaceFirst('Kota Serang', '')
+        .replaceAll(RegExp(r'\s*\(.*?\)'), '')
+        .trim();
+    if (cleaned.isEmpty) return raw;
+    return cleaned.length > 13 ? '${cleaned.substring(0, 12)}…' : cleaned;
+  }
+
+  void _drawDashedPolyline(
     Canvas canvas,
-    Offset a,
-    Offset b,
+    List<Offset> pts,
     Color color,
     double width,
   ) {
-    final total = (b - a).distance;
-    if (total <= 1) return;
-    final dir = Offset((b.dx - a.dx) / total, (b.dy - a.dy) / total);
+    if (pts.length < 2) return;
     final paint = Paint()
       ..color = color
       ..strokeWidth = width
-      ..strokeCap = StrokeCap.round;
-    double d = 0.0;
-    while (d < total) {
-      final end = math.min(d + 5.0, total);
-      canvas.drawLine(a + dir * d, a + dir * end, paint);
-      d += 9.0;
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    const dashLen = 5.0;
+    const gapLen = 4.0;
+    for (int i = 0; i < pts.length - 1; i++) {
+      final a = pts[i];
+      final b = pts[i + 1];
+      final total = (b - a).distance;
+      if (total <= 0.5) continue;
+      final dir = Offset((b.dx - a.dx) / total, (b.dy - a.dy) / total);
+      double d = 0.0;
+      while (d < total) {
+        final end = math.min(d + dashLen, total);
+        canvas.drawLine(a + dir * d, a + dir * end, paint);
+        d += dashLen + gapLen;
+      }
     }
   }
 

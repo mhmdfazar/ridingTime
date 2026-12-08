@@ -228,6 +228,15 @@ class NavigationController extends ChangeNotifier {
     }).toList(growable: false);
   }
 
+  /// Total jarak sebenarnya (km) dari rute optimal A* yang sedang aktif/dipilih.
+  /// Digunakan oleh indikator "Total Jarak" pada bilah atas & ringkasan beranda
+  /// agar selalu 100% sinkron dengan hasil pencarian A*.
+  double get activeRouteDistanceKm {
+    final res = _activeResult;
+    if (res == null || !res.found) return 0.0;
+    return res.metrics.totalDistanceKm;
+  }
+
   /// Total jarak yang sudah ditempuh pada sesi (termasuk progres perjalanan aktif).
   double get cumulativeDistanceKm {
     if (_phase == RidePhase.riding || _phase == RidePhase.paused) {
@@ -394,6 +403,7 @@ class NavigationController extends ChangeNotifier {
     _map = _isNoObstaclesMode
         ? _buildCleanTrafficMap(scenario.map)
         : scenario.map;
+    _applyCachedOsrmGeometries();
     _initialOriginNodeId = scenario.initialOriginNodeId;
     _riderOriginNodeId = scenario.initialOriginNodeId;
     _waypoints = _isNoObstaclesMode
@@ -634,6 +644,7 @@ class NavigationController extends ChangeNotifier {
   }
 
   Future<void> _loadPersistedHistory() async {
+    unawaited(_hydratePersistedOsrmCache());
     try {
       final raw = await _storage.read(_storageKey);
       if (_disposed || _userMutatedHistory || raw == null || raw.isEmpty) {
@@ -1050,14 +1061,7 @@ class NavigationController extends ChangeNotifier {
       RoadEdge? hitEdge;
       double bestEdgeKm = 0.85;
       for (final edge in _map.edges) {
-        final fromNode = _map.nodeById(edge.fromNodeId);
-        final toNode = _map.nodeById(edge.toNodeId);
-        if (fromNode == null || toNode == null) continue;
-        final d = edge.distanceToLatLngKm(
-          tapPos,
-          fromNode.position,
-          toNode.position,
-        );
+        final d = edge.distanceToLatLngKm(tapPos);
         if (d <= bestEdgeKm) {
           bestEdgeKm = d;
           hitEdge = edge;
@@ -1153,39 +1157,209 @@ class NavigationController extends ChangeNotifier {
     }
     notifyListeners();
 
-    if (result.found && result.nodePath.length >= 2) {
-      unawaited(_enhanceActiveRouteWithOsrm(result, triggerId));
+    if (result.found && result.edgePath.isNotEmpty) {
+      unawaited(_hydrateActiveEdgesWithOsrm(result, triggerId));
     }
   }
 
-  /// Mengambil geometri jalan raya nyata dari OSRM berdasarkan urutan simpul
-  /// hasil A* agar polyline dan gerakan rider mengikuti belokan jalan asli.
-  /// Jika OSRM gagal/offline, polyline fallback Catmull-Rom Spline tetap dipakai.
-  Future<void> _enhanceActiveRouteWithOsrm(
-    AStarResult baseResult,
-    int triggerId,
-  ) async {
-    final nodeCoords = <LatLng>[];
-    for (final nodeId in baseResult.nodePath) {
-      final node = _map.nodeById(nodeId);
-      if (node != null) {
-        nodeCoords.add(node.position);
+  /// Memeriksa kecocokan ujung geometri cache dengan posisi simpul graf saat ini
+  /// agar cache geometri lama tidak pernah merusak topologi graf yang baru.
+  bool _isGeometryEndpointConsistent(RoadEdge edge, List<LatLng> pts) {
+    if (pts.length < 2) return false;
+    final fromNode = _map.nodeById(edge.fromNodeId);
+    final toNode = _map.nodeById(edge.toNodeId);
+    if (fromNode == null || toNode == null) return false;
+    final startErr = haversineDistanceKm(pts.first, fromNode.position);
+    final endErr = haversineDistanceKm(pts.last, toNode.position);
+    return startErr <= 0.12 && endErr <= 0.12;
+  }
+
+  void _applyCachedOsrmGeometries() {
+    final updates = <String, RoadEdge>{};
+    for (final edge in _map.edges) {
+      if (edge.isOsrmSnapped) continue;
+      final cached = _osrmService.cachedGeometryFor(edge.id);
+      if (cached != null && _isGeometryEndpointConsistent(edge, cached)) {
+        updates[edge.id] = edge.copyWith(geometry: cached, isOsrmSnapped: true);
       }
     }
-    if (nodeCoords.length < 2) return;
+    if (updates.isNotEmpty) {
+      _map = _map.withUpdatedEdges(updates);
+    }
+  }
 
-    final snapped = await _osrmService.fetchRealRoadGeometry(nodeCoords);
-    if (_disposed ||
-        triggerId != _searchTriggerId ||
-        snapped == null ||
-        snapped.length < 2) {
+  Future<void> _hydratePersistedOsrmCache() async {
+    final loaded = await _osrmService.loadPersistedCache(_storage);
+    if (_disposed || loaded.isEmpty) return;
+
+    final updates = <String, RoadEdge>{};
+    for (final edge in _map.edges) {
+      if (edge.isOsrmSnapped) continue;
+      final pts = loaded[edge.id];
+      if (pts != null && _isGeometryEndpointConsistent(edge, pts)) {
+        updates[edge.id] = edge.copyWith(geometry: pts, isOsrmSnapped: true);
+      }
+    }
+    if (updates.isEmpty || _disposed) return;
+
+    _map = _map.withUpdatedEdges(updates);
+    _cachedDynamicGraph = null;
+    _cachedGraphKey = null;
+    if (_selectedWaypoint != null &&
+        (_phase == RidePhase.idle ||
+            _phase == RidePhase.searchingPath ||
+            _phase == RidePhase.routeReady)) {
+      _activeResult = _pathfinder.findPath(
+        map: _map,
+        originNodeId: _riderOriginNodeId,
+        destinationNodeId: _selectedWaypoint!.nodeId,
+      );
+    }
+    notifyListeners();
+  }
+
+  /// Menyelaraskan geometri jalan raya nyata melalui OSRM:
+  /// - Fase 1: 1 request multi-leg untuk SELURUH rute optimal A* agar semua ruas
+  ///   langsung mengikuti jalan raya OSM (tanpa garis lurus "ngeblong" atau rate-limit).
+  /// - Fase 2: 1 request multi-leg untuk rute alternatif pembanding.
+  /// - Fase 3: penyelarasan bertahap ruas eksplorasi ("Dicek") agar ikut menempel di jalan asli.
+  Future<void> _hydrateActiveEdgesWithOsrm(
+    AStarResult baseResult,
+    int triggerId, {
+    int followUpDepth = 0,
+  }) async {
+    if (!_osrmService.enabled) return;
+
+    // Fase 1: Hydrate seluruh rute optimal A* dalam 1-2 request multi-leg.
+    final primaryRaw = await _osrmService.fetchCorridorEdgeGeometries(
+      map: _map,
+      nodePath: baseResult.nodePath,
+      edgePath: baseResult.edgePath,
+    );
+    if (_disposed || triggerId != _searchTriggerId) return;
+
+    final primaryUpdates = <String, RoadEdge>{};
+    for (final entry in primaryRaw.entries) {
+      final edge = _map.edgeById(entry.key);
+      if (edge != null && _isGeometryEndpointConsistent(edge, entry.value)) {
+        primaryUpdates[edge.id] = edge.copyWith(
+          geometry: entry.value,
+          isOsrmSnapped: true,
+        );
+      }
+    }
+    if (primaryUpdates.isNotEmpty) {
+      _applySnappedEdgeUpdates(primaryUpdates, triggerId);
+    }
+
+    // Jika pembaruan panjang jalan nyata mengubah urutan rute optimal A* ke cabang
+    // lain yang belum di-snap OSRM, langsung hydrate cabang baru tersebut (maks 2x).
+    final updatedRes = _activeResult;
+    if (followUpDepth < 2 &&
+        updatedRes != null &&
+        updatedRes.found &&
+        updatedRes.edgePath.any(
+          (id) => !(_map.edgeById(id)?.isOsrmSnapped ?? true),
+        )) {
+      await _hydrateActiveEdgesWithOsrm(
+        updatedRes,
+        triggerId,
+        followUpDepth: followUpDepth + 1,
+      );
       return;
     }
 
-    final current = _activeResult;
-    if (current == null || !current.found) return;
+    // Fase 2: Hydrate seluruh rute alternatif dalam 1 request multi-leg.
+    final activeForAlt = _activeResult ?? baseResult;
+    if (activeForAlt.hasAlternative) {
+      final altRaw = await _osrmService.fetchCorridorEdgeGeometries(
+        map: _map,
+        nodePath: activeForAlt.alternativeNodePath,
+        edgePath: activeForAlt.alternativeEdgePath,
+      );
+      if (_disposed || triggerId != _searchTriggerId) return;
+      final altUpdates = <String, RoadEdge>{};
+      for (final entry in altRaw.entries) {
+        final edge = _map.edgeById(entry.key);
+        if (edge != null &&
+            !edge.isOsrmSnapped &&
+            _isGeometryEndpointConsistent(edge, entry.value)) {
+          altUpdates[edge.id] = edge.copyWith(
+            geometry: entry.value,
+            isOsrmSnapped: true,
+          );
+        }
+      }
+      if (altUpdates.isNotEmpty) {
+        _applySnappedEdgeUpdates(altUpdates, triggerId);
+      }
+    }
 
-    _activeResult = current.copyWithPolyline(snapped);
+    // Fase 3: Hydrate seluruh ruas eksplorasi ("Dicek") secara berkelompok (multi-leg trail)
+    // agar garis pengecekan cabang A* langsung menempel pada jalan raya nyata di peta.
+    final alreadyIncluded = <String>{
+      ...activeForAlt.edgePath,
+      ...activeForAlt.alternativeEdgePath,
+    };
+    final exploredIds = <String>[];
+    final seenExplored = <String>{};
+    for (final step in activeForAlt.steps) {
+      final stepEdges = <String>[
+        if (step.arrivedEdgeId != null) step.arrivedEdgeId!,
+        ...step.newlyOpenedEdgeIds,
+      ];
+      for (final edgeId in stepEdges) {
+        if (!alreadyIncluded.contains(edgeId) && seenExplored.add(edgeId)) {
+          exploredIds.add(edgeId);
+        }
+      }
+    }
+    if (exploredIds.isNotEmpty) {
+      final exploredRaw = await _osrmService.fetchExploredEdgesBatched(
+        map: _map,
+        edgeIds: exploredIds,
+        maxEdges: 24,
+      );
+      if (_disposed || triggerId != _searchTriggerId) return;
+      final exploredUpdates = <String, RoadEdge>{};
+      for (final entry in exploredRaw.entries) {
+        final edge = _map.edgeById(entry.key);
+        if (edge != null &&
+            !edge.isOsrmSnapped &&
+            _isGeometryEndpointConsistent(edge, entry.value)) {
+          exploredUpdates[edge.id] = edge.copyWith(
+            geometry: entry.value,
+            isOsrmSnapped: true,
+          );
+        }
+      }
+      if (exploredUpdates.isNotEmpty) {
+        _applySnappedEdgeUpdates(exploredUpdates, triggerId);
+      }
+    }
+  }
+
+  void _applySnappedEdgeUpdates(
+    Map<String, RoadEdge> updates,
+    int triggerId,
+  ) {
+    if (_disposed || updates.isEmpty) return;
+    _map = _map.withUpdatedEdges(updates);
+    _cachedDynamicGraph = null;
+    _cachedGraphKey = null;
+    unawaited(_osrmService.savePersistedCache(_storage));
+
+    if (triggerId == _searchTriggerId &&
+        _selectedWaypoint != null &&
+        (_phase == RidePhase.searchingPath ||
+            _phase == RidePhase.routeReady ||
+            _phase == RidePhase.idle)) {
+      _activeResult = _pathfinder.findPath(
+        map: _map,
+        originNodeId: _riderOriginNodeId,
+        destinationNodeId: _selectedWaypoint!.nodeId,
+      );
+    }
     notifyListeners();
   }
 

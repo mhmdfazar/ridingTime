@@ -216,10 +216,10 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
       final res = ctrl.activeResult;
       if (res != null && res.found) {
         final stepCount = res.steps.length;
-        final baseMs = (2400 + stepCount * 110).clamp(2400, 5400);
+        final baseMs = (1800 + stepCount * 14).clamp(1800, 3800);
         final scaledMs = (baseMs * ctrl.searchSpeed.durationFactor)
             .round()
-            .clamp(750, 5400);
+            .clamp(700, 4200);
         _searchController.duration = Duration(milliseconds: scaledMs);
         _searchController.forward(from: 0.0);
       } else {
@@ -284,33 +284,39 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
       double minLng = double.infinity;
       double maxLng = -double.infinity;
       for (final pt in res.polylinePoints) {
+        if (!_isValidLatLng(pt)) continue;
         if (pt.latitude < minLat) minLat = pt.latitude;
         if (pt.latitude > maxLat) maxLat = pt.latitude;
         if (pt.longitude < minLng) minLng = pt.longitude;
         if (pt.longitude > maxLng) maxLng = pt.longitude;
       }
-      final center = LatLng((minLat + maxLat) / 2, (minLng + maxLng) / 2);
-      final spanKm = math.max(
-        1.2,
-        haversineDistanceKm(LatLng(minLat, minLng), LatLng(maxLat, maxLng)),
-      );
-      // Zoom lebih dekat agar jaringan jalan & nama tempat Kota Serang langsung tajam.
-      final double targetZoom;
-      if (spanKm < 3.5) {
-        targetZoom = 14.5;
-      } else if (spanKm < 7.0) {
-        targetZoom = 13.6;
-      } else if (spanKm < 11.5) {
-        targetZoom = 12.9;
-      } else if (spanKm < 18.0) {
-        targetZoom = 12.1;
-      } else if (spanKm < 26.0) {
-        targetZoom = 11.4;
-      } else {
-        targetZoom = 10.9;
+      if (minLat.isFinite &&
+          maxLat.isFinite &&
+          minLng.isFinite &&
+          maxLng.isFinite) {
+        final center = LatLng((minLat + maxLat) / 2, (minLng + maxLng) / 2);
+        final spanKm = math.max(
+          1.2,
+          haversineDistanceKm(LatLng(minLat, minLng), LatLng(maxLat, maxLng)),
+        );
+        // Zoom lebih dekat agar jaringan jalan & nama tempat Kota Serang langsung tajam.
+        final double targetZoom;
+        if (spanKm < 3.5) {
+          targetZoom = 14.5;
+        } else if (spanKm < 7.0) {
+          targetZoom = 13.6;
+        } else if (spanKm < 11.5) {
+          targetZoom = 12.9;
+        } else if (spanKm < 18.0) {
+          targetZoom = 12.1;
+        } else if (spanKm < 26.0) {
+          targetZoom = 11.4;
+        } else {
+          targetZoom = 10.9;
+        }
+        _animateCameraTo(center, targetZoom, animate: animate);
+        return;
       }
-      _animateCameraTo(center, targetZoom, animate: animate);
-      return;
     }
 
     _animateCameraTo(
@@ -385,6 +391,61 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
     // Motor top-down menghadap sumbu +X (Timur = 90° kompas), sehingga rotasi kanvas = bearing - 90°.
     final canvasRad = (bearingDeg - 90.0) * math.pi / 180.0;
     return (pos, canvasRad);
+  }
+
+  /// Memastikan koordinat tunggal valid untuk proyeksi Web Mercator [FlutterMap].
+  static bool _isValidLatLng(LatLng p) {
+    return p.latitude.isFinite &&
+        p.longitude.isFinite &&
+        p.latitude >= -85.0 &&
+        p.latitude <= 85.0 &&
+        p.longitude >= -180.0 &&
+        p.longitude <= 180.0;
+  }
+
+  /// Cek cepat tanpa alokasi tambahan agar setiap polyline aman dari error
+  /// `LatLngBounds` / red screen pada [FlutterMap].
+  static bool _hasValidPolylineCoords(List<LatLng> pts) {
+    if (pts.length < 2) return false;
+    for (final p in pts) {
+      if (!_isValidLatLng(p)) return false;
+    }
+    return true;
+  }
+
+  /// Mengambil potongan kontinu `0.0 -> fraction` sepanjang sebuah polyline jalan nyata
+  /// sehingga gelombang eksplorasi A* & rute optimal mengalir mulus 60fps di atas jalan OSM
+  /// tanpa loncatan titik-titik kaku.
+  List<LatLng> _slicePolylineByFraction(List<LatLng> pts, double fraction) {
+    if (pts.length < 2) return pts;
+    final f = fraction.clamp(0.0, 1.0);
+    if (f <= 0.001) return const [];
+    if (f >= 0.999) return pts;
+
+    double total = 0.0;
+    final segLens = <double>[];
+    for (int i = 0; i < pts.length - 1; i++) {
+      final d = haversineDistanceKm(pts[i], pts[i + 1]);
+      segLens.add(d);
+      total += d;
+    }
+    if (total <= 1e-7) return pts;
+
+    final target = total * f;
+    final out = <LatLng>[pts.first];
+    double acc = 0.0;
+    for (int i = 0; i < segLens.length; i++) {
+      final seg = segLens[i];
+      if (acc + seg <= target) {
+        out.add(pts[i + 1]);
+        acc += seg;
+      } else {
+        final localT = seg > 1e-7 ? ((target - acc) / seg).clamp(0.0, 1.0) : 0.0;
+        out.add(lerpLatLng(pts[i], pts[i + 1], localT));
+        break;
+      }
+    }
+    return out;
   }
 
   List<LatLng> _traveledPoints(AStarResult res, double progress) {
@@ -480,19 +541,15 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
 
           // 1. Lapisan graf jalan hanya tampil ketika pengguna sengaja menyalakan
           //    Mode Edit Hambatan atau menambahkan hambatan/blokade secara manual.
+          //    Setiap ruas langsung menggunakan edge.geometry (jalan raya nyata).
           final baseRoadPolylines = <Polyline>[];
           final blockedMarkers = <Marker>[];
           for (final edge in map.edges) {
             final hasObstacle = edge.traffic != RoadTraffic.lancar;
             if (!hasObstacle && !ctrl.isEditObstaclesMode) continue;
 
-            final a = map.nodeById(edge.fromNodeId);
-            final b = map.nodeById(edge.toNodeId);
-            if (a == null || b == null) continue;
-            final pts = smoothCatmullRomPolyline(
-              edge.geometryPoints(a.position, b.position),
-              samplesPerSegment: 4,
-            );
+            final pts = edge.geometry;
+            if (pts.length < 2) continue;
 
             if (edge.traffic == RoadTraffic.blocked) {
               baseRoadPolylines.add(
@@ -505,7 +562,7 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
                   pattern: StrokePattern.dashed(segments: const [8, 6]),
                 ),
               );
-              final mid = edge.midpoint(a.position, b.position);
+              final mid = edge.midpoint;
               blockedMarkers.add(
                 Marker(
                   point: mid,
@@ -564,95 +621,140 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
             }
           }
 
-          // 2. Lapisan cabang eksplorasi A* melengkung halus (Open/Closed List wave).
+          // 2. Lapisan pengecekan cabang A* ("Dicek") REALTIME mengalir halus di sepanjang
+          //    jalan raya nyata OSM (TANPA titik-titik lingkaran & TANPA garis lurus).
           final exploredPolylines = <Polyline>[];
-          final exploredCircles = <CircleMarker>[];
           if (ctrl.showSearchOverlay && res != null && res.steps.isNotEmpty) {
-            final waveFrac = phase == RidePhase.searchingPath
-                ? (searchProg / 0.85).clamp(0.0, 1.0)
+            final isSearching = phase == RidePhase.searchingPath;
+            final totalSteps = res.steps.length;
+            final waveFrac = isSearching
+                ? (searchProg / 0.82).clamp(0.0, 1.0)
                 : 1.0;
-            final visibleSteps = (waveFrac * res.steps.length).ceil().clamp(
-              1,
-              res.steps.length,
-            );
+            final continuousStep = waveFrac * totalSteps;
+            final visibleCount = continuousStep.ceil().clamp(1, totalSteps);
             final seenEdgeIds = <String>{};
-            for (int i = 0; i < visibleSteps; i++) {
+
+            for (int i = 0; i < visibleCount; i++) {
               final step = res.steps[i];
-              final isLatest =
-                  phase == RidePhase.searchingPath && i == visibleSteps - 1;
-              final node = map.nodeById(step.currentNodeId);
-              if (node != null) {
-                exploredCircles.add(
-                  CircleMarker(
-                    point: node.position,
-                    radius: isLatest ? 7.5 : 3.6,
-                    color: isLatest
-                        ? colorScheme.primary
-                        : colorScheme.secondary.withValues(alpha: 0.62),
-                    borderColor: colorScheme.surface,
-                    borderStrokeWidth: isLatest ? 2.2 : 1.0,
-                  ),
-                );
+              // Fraksi pertumbuhan kontinu untuk langkah i agar garis jalan mengalir 60fps.
+              final stepGrow = isSearching
+                  ? (continuousStep - i).clamp(0.0, 1.0)
+                  : 1.0;
+              if (stepGrow <= 0.01) continue;
+
+              final isWavefront =
+                  isSearching && (continuousStep - i) <= 2.6;
+
+              // A. Ruas kedatangan (parent -> currentNode)
+              if (step.arrivedEdgeId != null &&
+                  seenEdgeIds.add(step.arrivedEdgeId!)) {
+                final edge = map.edgeById(step.arrivedEdgeId!);
+                if (edge != null && edge.geometry.length >= 2) {
+                  // Arah aliran menuju step.currentNodeId
+                  final oriented = edge.geometryForDirection(
+                    reversed: edge.toNodeId != step.currentNodeId,
+                  );
+                  final sliced = stepGrow >= 0.99
+                      ? oriented
+                      : _slicePolylineByFraction(oriented, stepGrow);
+                  if (sliced.length >= 2) {
+                    if (isWavefront) {
+                      exploredPolylines.add(
+                        Polyline(
+                          points: sliced,
+                          strokeWidth: 6.2,
+                          strokeCap: StrokeCap.round,
+                          strokeJoin: StrokeJoin.round,
+                          color: colorScheme.primary.withValues(alpha: 0.20),
+                        ),
+                      );
+                    }
+                    exploredPolylines.add(
+                      Polyline(
+                        points: sliced,
+                        strokeWidth: isWavefront ? 3.6 : (isSearching ? 2.4 : 2.0),
+                        strokeCap: StrokeCap.round,
+                        strokeJoin: StrokeJoin.round,
+                        color: isWavefront
+                            ? colorScheme.primary.withValues(alpha: 0.84)
+                            : colorScheme.secondary.withValues(
+                                alpha: isSearching ? 0.46 : 0.34,
+                              ),
+                      ),
+                    );
+                  }
+                }
               }
-              final edgeIds = <String>[
-                if (step.arrivedEdgeId != null) step.arrivedEdgeId!,
-                ...step.newlyOpenedEdgeIds,
-              ];
-              for (final eId in edgeIds) {
+
+              // B. Cabang baru yang diperiksa dari step.currentNodeId -> tetangga
+              for (final eId in step.newlyOpenedEdgeIds) {
                 if (!seenEdgeIds.add(eId)) continue;
                 final edge = map.edgeById(eId);
-                if (edge == null) continue;
-                final a = map.nodeById(edge.fromNodeId);
-                final b = map.nodeById(edge.toNodeId);
-                if (a == null || b == null) continue;
+                if (edge == null || edge.geometry.length < 2) continue;
+                final oriented = edge.geometryForDirection(
+                  reversed: edge.fromNodeId != step.currentNodeId,
+                );
+                final sliced = stepGrow >= 0.99
+                    ? oriented
+                    : _slicePolylineByFraction(oriented, stepGrow);
+                if (sliced.length < 2) continue;
+
+                if (isWavefront) {
+                  exploredPolylines.add(
+                    Polyline(
+                      points: sliced,
+                      strokeWidth: 5.6,
+                      strokeCap: StrokeCap.round,
+                      strokeJoin: StrokeJoin.round,
+                      color: colorScheme.primary.withValues(alpha: 0.16),
+                    ),
+                  );
+                }
                 exploredPolylines.add(
                   Polyline(
-                    points: smoothCatmullRomPolyline(
-                      edge.geometryPoints(a.position, b.position),
-                      samplesPerSegment: 4,
-                    ),
-                    strokeWidth: isLatest ? 3.4 : 2.3,
+                    points: sliced,
+                    strokeWidth: isWavefront ? 3.2 : (isSearching ? 2.1 : 1.8),
                     strokeCap: StrokeCap.round,
                     strokeJoin: StrokeJoin.round,
-                    color: isLatest
-                        ? colorScheme.primary.withValues(alpha: 0.78)
-                        : colorScheme.secondary.withValues(alpha: 0.42),
+                    color: isWavefront
+                        ? colorScheme.primary.withValues(alpha: 0.76)
+                        : colorScheme.secondary.withValues(
+                            alpha: isSearching ? 0.40 : 0.28,
+                          ),
                   ),
                 );
               }
             }
           }
 
-          // 3. Lapisan rute alternatif & rute optimal A* (OSRM / Catmull-Rom halus + StrokeCap.round).
+          // 3. Lapisan rute alternatif & rute optimal A* (gabungan eksak edge.geometry).
           final routePolylines = <Polyline>[];
           if (res != null && res.found) {
             if (res.hasAlternative) {
-              final rawAltPts = <LatLng>[];
+              final altPts = <LatLng>[];
               for (int i = 0; i < res.alternativeEdgePath.length; i++) {
                 final edge = map.edgeById(res.alternativeEdgePath[i]);
-                if (edge == null) continue;
+                if (edge == null || edge.geometry.length < 2) continue;
                 final fromId = res.alternativeNodePath[i];
-                final ef = map.nodeById(edge.fromNodeId);
-                final et = map.nodeById(edge.toNodeId);
-                if (ef == null || et == null) continue;
-                final pts = edge.geometryPoints(
-                  ef.position,
-                  et.position,
+                final pts = edge.geometryForDirection(
                   reversed: edge.fromNodeId != fromId,
                 );
-                if (rawAltPts.isEmpty) {
-                  rawAltPts.addAll(pts);
-                } else {
-                  rawAltPts.addAll(pts.skip(1));
+                for (final pt in pts) {
+                  if (altPts.isEmpty) {
+                    altPts.add(pt);
+                  } else {
+                    final prev = altPts.last;
+                    if ((prev.latitude - pt.latitude).abs() > 1e-7 ||
+                        (prev.longitude - pt.longitude).abs() > 1e-7) {
+                      altPts.add(pt);
+                    }
+                  }
                 }
               }
-              if (rawAltPts.length >= 2) {
+              if (altPts.length >= 2) {
                 routePolylines.add(
                   Polyline(
-                    points: smoothCatmullRomPolyline(
-                      rawAltPts,
-                      samplesPerSegment: 4,
-                    ),
+                    points: altPts,
                     strokeWidth: 4.0,
                     strokeCap: StrokeCap.round,
                     strokeJoin: StrokeJoin.round,
@@ -669,16 +771,10 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
               final revealFrac = phase == RidePhase.searchingPath
                   ? ((searchProg - 0.65) / 0.35).clamp(0.0, 1.0)
                   : 1.0;
-              final visibleCount = math.max(
-                2,
-                (res.polylinePoints.length * revealFrac).round().clamp(
-                  2,
-                  res.polylinePoints.length,
-                ),
-              );
-              final optimalPts = res.polylinePoints
-                  .take(visibleCount)
-                  .toList(growable: false);
+              final optimalPts = revealFrac >= 0.999
+                  ? res.polylinePoints
+                  : _slicePolylineByFraction(res.polylinePoints, revealFrac);
+              if (optimalPts.length >= 2) {
 
               // Halo luar rute optimal A*
               routePolylines.add(
@@ -727,6 +823,7 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
               }
             }
           }
+        }
 
           // 4. Marker Start State, Goal State, Waypoint Serang, & Marker Motor Rider Versi Sebelumnya.
           final markers = <Marker>[...blockedMarkers];
@@ -932,14 +1029,32 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
                     ),
                     PolygonLayer(polygons: [serangBoundaryPoly]),
                     if (baseRoadPolylines.isNotEmpty)
-                      PolylineLayer(polylines: baseRoadPolylines),
+                      PolylineLayer(
+                        polylines: [
+                          for (final pl in baseRoadPolylines)
+                            if (_hasValidPolylineCoords(pl.points)) pl,
+                        ],
+                      ),
                     if (exploredPolylines.isNotEmpty)
-                      PolylineLayer(polylines: exploredPolylines),
+                      PolylineLayer(
+                        polylines: [
+                          for (final pl in exploredPolylines)
+                            if (_hasValidPolylineCoords(pl.points)) pl,
+                        ],
+                      ),
                     if (routePolylines.isNotEmpty)
-                      PolylineLayer(polylines: routePolylines),
-                    if (exploredCircles.isNotEmpty)
-                      CircleLayer(circles: exploredCircles),
-                    MarkerLayer(markers: markers),
+                      PolylineLayer(
+                        polylines: [
+                          for (final pl in routePolylines)
+                            if (_hasValidPolylineCoords(pl.points)) pl,
+                        ],
+                      ),
+                    MarkerLayer(
+                      markers: [
+                        for (final m in markers)
+                          if (_isValidLatLng(m.point)) m,
+                      ],
+                    ),
                   ],
                 ),
               ),

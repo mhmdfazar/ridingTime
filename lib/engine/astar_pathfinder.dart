@@ -131,15 +131,6 @@ class AStarPathfinder {
       );
     }
 
-    // Pengali minimum agar heuristik Haversine h(n) selalu admissible (tidak overestimate).
-    double minMultiplier = double.infinity;
-    for (final edge in map.edges) {
-      if (edge.isTraversable && edge.costMultiplier < minMultiplier) {
-        minMultiplier = edge.costMultiplier;
-      }
-    }
-    if (!minMultiplier.isFinite) minMultiplier = 1.0;
-
     final totalNodes = math.max(1, map.nodes.length);
     final gScore = <String, double>{originNodeId: 0.0};
     final hScoreMap = <String, double>{};
@@ -161,9 +152,10 @@ class AStarPathfinder {
 
     final stopwatch = Stopwatch()..start();
 
-    final startH =
-        haversineDistanceKm(originNode.position, goalNode.position) *
-        minMultiplier;
+    // Heuristik Haversine murni (km garis lurus ke Goal State):
+    // Karena edge.distanceKm = panjang geometri jalan (>= Haversine) dan
+    // edge.costMultiplier >= 1.0, maka h(n) 100% admissible & consistent.
+    final startH = haversineDistanceKm(originNode.position, goalNode.position);
     hScoreMap[originNodeId] = startH;
     fScore[originNodeId] = startH;
     openHeap.push(
@@ -239,19 +231,29 @@ class AStarPathfinder {
 
         final neighborNode = map.nodeById(neighborId);
         if (neighborNode == null) continue;
+        // Pangkas simpul buntu cabang (branch-leaf) yang bukan Goal State agar A*
+        // hanya mengevaluasi cabang koridor nyata (tidak membuang cek ke gerbang tol/RSUD/sekolah lain).
+        if (neighborNode.isBranchLeaf && neighborId != destinationNodeId) {
+          continue;
+        }
+
+        // Catat setiap ruas yang diperiksa ("Dicek") agar visualisasi pencarian
+        // selalu mengikuti geometri jalan raya nyata.
+        if (openedEdgesSeen.add(edge.id)) {
+          newlyOpened.add(edge.id);
+        }
 
         final penalty = penalizedEdgeIds.contains(edge.id) ? 3.5 : 1.0;
+        // g(n) menggunakan panjang geometri jalan raya nyata (edge.distanceKm) x bobot lalu lintas.
         final edgeWeightKm = edge.distanceKm * edge.costMultiplier * penalty;
         final tentativeG = (gScore[currentId] ?? double.infinity) + edgeWeightKm;
 
-        if (tentativeG < (gScore[neighborId] ?? double.infinity)) {
+        if (tentativeG + 1e-9 < (gScore[neighborId] ?? double.infinity)) {
           cameFromNode[neighborId] = currentId;
           cameFromEdge[neighborId] = edge.id;
           gScore[neighborId] = tentativeG;
 
-          final h =
-              haversineDistanceKm(neighborNode.position, goalNode.position) *
-              minMultiplier;
+          final h = haversineDistanceKm(neighborNode.position, goalNode.position);
           final f = tentativeG + h;
           hScoreMap[neighborId] = h;
           fScore[neighborId] = f;
@@ -265,10 +267,6 @@ class AStarPathfinder {
               gScore: tentativeG,
             ),
           );
-
-          if (openedEdgesSeen.add(edge.id)) {
-            newlyOpened.add(edge.id);
-          }
         }
       }
 
@@ -313,12 +311,16 @@ class AStarPathfinder {
       );
     }
 
+    // Rekonstruksi jalur optimal murni dengan merunut cameFrom mundur dari Goal -> Start
+    // lalu membalik urutannya (tidak pernah menyertakan simpul eksplorasi non-optimal).
     final nodePath = <String>[];
     final edgePath = <String>[];
+    final visitedTrace = <String>{};
     String? traceNode = destinationNodeId;
 
-    while (traceNode != null) {
+    while (traceNode != null && visitedTrace.add(traceNode)) {
       nodePath.add(traceNode);
+      if (traceNode == originNodeId) break;
       final viaEdge = cameFromEdge[traceNode];
       if (viaEdge != null) {
         edgePath.add(viaEdge);
@@ -329,7 +331,9 @@ class AStarPathfinder {
     final orderedNodes = nodePath.reversed.toList(growable: false);
     final orderedEdges = edgePath.reversed.toList(growable: false);
 
-    final rawRoutePoints = <LatLng>[originNode.position];
+    // Susun polyline rute optimal secara persis dengan menggabungkan edge.geometry
+    // dari tiap edge pada orderedEdges tanpa duplikasi titik persimpangan.
+    final polylinePoints = <LatLng>[];
     double totalDistanceKm = 0.0;
     double weightedCost = 0.0;
     double totalHours = 0.0;
@@ -337,22 +341,20 @@ class AStarPathfinder {
 
     for (int i = 0; i < orderedEdges.length; i++) {
       final fromId = orderedNodes[i];
-      final toId = orderedNodes[i + 1];
       final edge = map.edgeById(orderedEdges[i])!;
-      final edgeFrom = map.nodeById(edge.fromNodeId)!;
-      final edgeTo = map.nodeById(edge.toNodeId)!;
       final reversed = edge.fromNodeId != fromId;
+      final geom = edge.geometryForDirection(reversed: reversed);
 
-      final geom = edge.geometryPoints(
-        edgeFrom.position,
-        edgeTo.position,
-        reversed: reversed,
-      );
-      if (geom.length > 1) {
-        rawRoutePoints.addAll(geom.skip(1));
-      } else {
-        final target = map.nodeById(toId);
-        if (target != null) rawRoutePoints.add(target.position);
+      for (final pt in geom) {
+        if (polylinePoints.isEmpty) {
+          polylinePoints.add(pt);
+        } else {
+          final prev = polylinePoints.last;
+          if ((prev.latitude - pt.latitude).abs() > 1e-7 ||
+              (prev.longitude - pt.longitude).abs() > 1e-7) {
+            polylinePoints.add(pt);
+          }
+        }
       }
 
       totalDistanceKm += edge.distanceKm;
@@ -362,12 +364,9 @@ class AStarPathfinder {
       totalHours += edge.distanceKm / speed;
     }
 
-    // Haluskan kurva jalur dengan Centripetal Catmull-Rom Spline agar tidak patah/tajam
-    // (sekaligus menjadi fallback mulus jika OSRM sedang offline).
-    final polylinePoints = smoothCatmullRomPolyline(
-      rawRoutePoints,
-      samplesPerSegment: 6,
-    );
+    if (polylinePoints.isEmpty) {
+      polylinePoints.add(originNode.position);
+    }
 
     final estimatedMinutes = totalHours * 60.0;
     final avgSpeedKmh = totalHours > 0 ? totalDistanceKm / totalHours : 0.0;
@@ -386,7 +385,7 @@ class AStarPathfinder {
       destinationNodeId: destinationNodeId,
       nodePath: orderedNodes,
       edgePath: orderedEdges,
-      polylinePoints: polylinePoints,
+      polylinePoints: List<LatLng>.unmodifiable(polylinePoints),
       steps: steps,
       metrics: AStarMetrics(
         totalDistanceKm: totalDistanceKm,
