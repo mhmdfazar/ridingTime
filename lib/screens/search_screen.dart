@@ -5,6 +5,7 @@ import '../core/theme/app_theme.dart';
 import '../models/waypoint.dart';
 import '../widgets/common/floating_glass_navbar.dart';
 import '../widgets/common/glow_button.dart';
+import '../widgets/common/top_toast.dart';
 
 /// Halaman Pencarian Destinasi & Rute A* untuk menemukan lokasi kota,
 /// menyaring kepadatan lalu lintas, menyimpan tujuan favorit, atau membuka Graf U -> O.
@@ -307,7 +308,18 @@ class _SearchScreenState extends State<SearchScreen> {
                                 waypoint: wp,
                                 distanceKm: ctrl.straightLineDistanceKm(wp),
                                 isSaved: ctrl.isWaypointSaved(wp.id),
-                                onToggleSave: () => ctrl.toggleSaveWaypoint(wp),
+                                onToggleSave: () {
+                                  final saved = ctrl.toggleSaveWaypoint(wp);
+                                  TopToast.show(
+                                    context,
+                                    message: saved
+                                        ? 'Berhasil tersimpan: "${wp.name}"'
+                                        : 'Berhasil terhapus dari simpanan: "${wp.name}"',
+                                    type: saved
+                                        ? TopToastType.success
+                                        : TopToastType.deleted,
+                                  );
+                                },
                                 onOpenMap: () => ctrl.openWaypointInMap(wp),
                               ),
                               const SizedBox(height: 10),

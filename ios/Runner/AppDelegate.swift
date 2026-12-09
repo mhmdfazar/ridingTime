@@ -34,11 +34,13 @@ import UIKit
       case "write":
         if let key = args?["key"] as? String, let value = args?["value"] as? String {
           defaults.set(value, forKey: keyPrefix + key)
+          defaults.synchronize()
         }
         result(true)
       case "delete":
         if let key = args?["key"] as? String {
           defaults.removeObject(forKey: keyPrefix + key)
+          defaults.synchronize()
         }
         result(true)
       default:

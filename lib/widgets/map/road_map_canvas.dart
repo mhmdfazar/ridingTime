@@ -11,6 +11,7 @@ import '../../core/theme/app_theme.dart';
 import '../../models/astar_result.dart';
 import '../../models/ride_state.dart';
 import '../../models/road_network.dart';
+import '../common/top_toast.dart';
 import '../dashboard/astar_explanation_sheet.dart';
 
 /// TileProvider ringan khusus lingkungan pengujian widget agar `flutter test`
@@ -58,22 +59,27 @@ class RoadMapCanvas extends StatefulWidget {
 
 class _RoadMapCanvasState extends State<RoadMapCanvas>
     with TickerProviderStateMixin {
-  /// Light Mode: OpenStreetMap Standard (sangat detail: jalan utama, jalan kecil,
-  /// sungai, taman, RSUD, pasar, kampus, alun-alun) + fallback CartoDB Voyager retina.
-  static const String _lightTileUrl =
+  /// OpenStreetMap Standard (100% gratis, tanpa API Key, tanpa watermark):
+  /// digunakan pada Light Mode maupun Dark Mode (dengan matriks gelap berpresisi
+  /// agar nama jalan tetap putih tajam tanpa pernah muncul watermark API KEY REQUIRED).
+  static const String _osmTileUrl =
       'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-  static const String _lightFallbackUrl =
-      'https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png';
 
-  /// Dark Mode: CartoDB Dark Matter retina (nama jalan & label tetap tajam).
-  static const String _darkTileUrl =
-      'https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png';
+  /// Matriks warna Dark Cartography (invert luminansi + rotasi hue 180° + sentuhan navy)
+  /// sehingga daratan menjadi midnight navy (#151921), sungai/laut tetap biru tua,
+  /// taman tetap hijau gelap, dan label nama jalan OSM menjadi putih bersih tajam.
+  static const List<double> _darkOsmTileMatrix = <double>[
+    0.517, -1.287, -0.130, 0.0, 234.0,
+    -0.383, -0.387, -0.130, 0.0, 240.0,
+    -0.383, -1.287, 0.770, 0.0, 254.0,
+    0.0, 0.0, 0.0, 1.0, 0.0,
+  ];
 
   static const String _userAgentPackage = 'com.ridingtime.riding_time';
 
-  static final LatLngBounds _serangBounds = LatLngBounds(
-    SerangGeoBounds.southWest,
-    SerangGeoBounds.northEast,
+  static final LatLngBounds _cameraBounds = LatLngBounds(
+    SerangGeoBounds.cameraSouthWest,
+    SerangGeoBounds.cameraNorthEast,
   );
 
   late final MapController _mapController;
@@ -134,7 +140,15 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
       })
       ..addStatusListener((status) {
         if (status == AnimationStatus.completed) {
+          final destName = widget.controller.selectedWaypoint?.name;
           widget.controller.onRideCompleted();
+          if (mounted && destName != null && destName.isNotEmpty) {
+            TopToast.show(
+              context,
+              message: 'Tiba di $destName · Riwayat berhasil tersimpan.',
+              type: TopToastType.success,
+            );
+          }
         }
       });
 
@@ -180,12 +194,12 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
     );
     final clampedCenter = LatLng(
       targetCenter.latitude.clamp(
-        SerangGeoBounds.southWest.latitude + 0.01,
-        SerangGeoBounds.northEast.latitude - 0.01,
+        SerangGeoBounds.cameraSouthWest.latitude + 0.02,
+        SerangGeoBounds.cameraNorthEast.latitude - 0.02,
       ),
       targetCenter.longitude.clamp(
-        SerangGeoBounds.southWest.longitude + 0.01,
-        SerangGeoBounds.northEast.longitude - 0.01,
+        SerangGeoBounds.cameraSouthWest.longitude + 0.02,
+        SerangGeoBounds.cameraNorthEast.longitude - 0.02,
       ),
     );
     if (!animate) {
@@ -197,6 +211,9 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
     _camFromZoom = _mapController.camera.zoom;
     _camToCenter = clampedCenter;
     _camToZoom = clampedZoom;
+    _cameraController.duration = widget.controller.phase == RidePhase.arrived
+        ? const Duration(milliseconds: 620)
+        : const Duration(milliseconds: 440);
     _cameraController.forward(from: 0.0);
   }
 
@@ -210,21 +227,43 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
 
     if (ctrl.searchTriggerId != _lastSearchTriggerId) {
       _lastSearchTriggerId = ctrl.searchTriggerId;
-      _rideController.stop();
-      _rideController.value = 0.0;
 
-      final res = ctrl.activeResult;
-      if (res != null && res.found) {
-        final stepCount = res.steps.length;
-        final baseMs = (1800 + stepCount * 14).clamp(1800, 3800);
-        final scaledMs = (baseMs * ctrl.searchSpeed.durationFactor)
-            .round()
-            .clamp(700, 4200);
-        _searchController.duration = Duration(milliseconds: scaledMs);
-        _searchController.forward(from: 0.0);
-      } else {
+      if (ctrl.phase == RidePhase.arrived) {
+        // Pertahankan posisi tiba & bekas rute hijau penuh saat kembali ke halaman Peta.
         _searchController.stop();
         _searchController.value = 1.0;
+        _rideController.stop();
+        _rideController.value = 1.0;
+      } else if (ctrl.phase == RidePhase.routeReady ||
+          ctrl.phase == RidePhase.paused) {
+        _searchController.stop();
+        _searchController.value = 1.0;
+        _rideController.stop();
+        _rideController.value = ctrl.rideProgress.value.clamp(0.0, 1.0);
+      } else if (ctrl.phase == RidePhase.riding) {
+        _searchController.stop();
+        _searchController.value = 1.0;
+        _rideController.duration = _computeRideDuration();
+        _rideController.forward(
+          from: ctrl.rideProgress.value.clamp(0.0, 0.999),
+        );
+      } else {
+        _rideController.stop();
+        _rideController.value = 0.0;
+
+        final res = ctrl.activeResult;
+        if (res != null && res.found && ctrl.phase == RidePhase.searchingPath) {
+          final stepCount = res.steps.length;
+          final baseMs = (1800 + stepCount * 14).clamp(1800, 3800);
+          final scaledMs = (baseMs * ctrl.searchSpeed.durationFactor)
+              .round()
+              .clamp(700, 4200);
+          _searchController.duration = Duration(milliseconds: scaledMs);
+          _searchController.forward(from: 0.0);
+        } else {
+          _searchController.stop();
+          _searchController.value = 1.0;
+        }
       }
     }
 
@@ -294,25 +333,67 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
           maxLat.isFinite &&
           minLng.isFinite &&
           maxLng.isFinite) {
+        final bool isArrivedOverview = ctrl.phase == RidePhase.arrived;
+        try {
+          final cam = _mapController.camera;
+          final vw = cam.nonRotatedSize.width;
+          final vh = cam.nonRotatedSize.height;
+          if (vw > 120 && vh > 160) {
+            final latSpan = math.max(0.004, maxLat - minLat);
+            final lngSpan = math.max(0.004, maxLng - minLng);
+            final padLat = latSpan * (isArrivedOverview ? 0.16 : 0.10);
+            final padLng = lngSpan * (isArrivedOverview ? 0.16 : 0.10);
+            final routeBounds = LatLngBounds(
+              LatLng(minLat - padLat, minLng - padLng),
+              LatLng(maxLat + padLat, maxLng + padLng),
+            );
+            final rawTop = widget.topOverlayInset + (isArrivedOverview ? 58 : 42);
+            final rawBottom = widget.isCompact
+                ? math.max(widget.bottomOverlayInset + 135, 220.0)
+                : 54.0;
+            final maxVertPad = vh * 0.64;
+            final vertSum = rawTop + rawBottom;
+            final vertScale = vertSum > maxVertPad ? maxVertPad / vertSum : 1.0;
+            final leftPad = math.min(34.0, vw * 0.14);
+            final rightPad = math.min(widget.isCompact ? 56.0 : 68.0, vw * 0.22);
+
+            final fitted = CameraFit.bounds(
+              bounds: routeBounds,
+              padding: EdgeInsets.fromLTRB(
+                leftPad,
+                rawTop * vertScale,
+                rightPad,
+                rawBottom * vertScale,
+              ),
+              minZoom: SerangGeoBounds.minZoom,
+              maxZoom: isArrivedOverview ? 14.2 : 15.0,
+            ).fit(cam);
+
+            _animateCameraTo(fitted.center, fitted.zoom, animate: animate);
+            return;
+          }
+        } catch (_) {
+          // Fallback perhitungan zoom berbasis jarak jika viewport belum terukur penuh.
+        }
+
         final center = LatLng((minLat + maxLat) / 2, (minLng + maxLng) / 2);
         final spanKm = math.max(
           1.2,
           haversineDistanceKm(LatLng(minLat, minLng), LatLng(maxLat, maxLng)),
         );
-        // Zoom lebih dekat agar jaringan jalan & nama tempat Kota Serang langsung tajam.
         final double targetZoom;
         if (spanKm < 3.5) {
-          targetZoom = 14.5;
+          targetZoom = isArrivedOverview ? 13.8 : 14.3;
         } else if (spanKm < 7.0) {
-          targetZoom = 13.6;
+          targetZoom = isArrivedOverview ? 12.9 : 13.4;
         } else if (spanKm < 11.5) {
-          targetZoom = 12.9;
+          targetZoom = isArrivedOverview ? 12.1 : 12.6;
         } else if (spanKm < 18.0) {
-          targetZoom = 12.1;
+          targetZoom = isArrivedOverview ? 11.4 : 11.9;
         } else if (spanKm < 26.0) {
-          targetZoom = 11.4;
+          targetZoom = isArrivedOverview ? 10.7 : 11.2;
         } else {
-          targetZoom = 10.9;
+          targetZoom = isArrivedOverview ? 9.9 : 10.4;
         }
         _animateCameraTo(center, targetZoom, animate: animate);
         return;
@@ -327,7 +408,7 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
   }
 
   void _fitWholeSerang() {
-    _animateCameraTo(const LatLng(-6.1220, 106.1420), 10.8, animate: true);
+    _animateCameraTo(const LatLng(-6.1050, 106.1420), 9.8, animate: true);
   }
 
   void _zoomBy(double deltaZoom) {
@@ -986,7 +1067,7 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
                     maxZoom: SerangGeoBounds.maxZoom,
                     backgroundColor: theme.scaffoldBackgroundColor,
                     cameraConstraint: CameraConstraint.contain(
-                      bounds: _serangBounds,
+                      bounds: _cameraBounds,
                     ),
                     interactionOptions: const InteractionOptions(
                       flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
@@ -1008,20 +1089,18 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
                   children: [
                     TileLayer(
                       key: ValueKey(
-                        isDarkTiles ? 'serang_dark_v2' : 'serang_osm_light',
+                        isDarkTiles ? 'serang_osm_dark_v3' : 'serang_osm_light',
                       ),
-                      urlTemplate: isDarkTiles ? _darkTileUrl : _lightTileUrl,
-                      fallbackUrl: isDarkTiles ? null : _lightFallbackUrl,
+                      urlTemplate: _osmTileUrl,
                       userAgentPackageName: _userAgentPackage,
                       tileProvider: _tileProvider,
-                      maxNativeZoom: isDarkTiles ? 19 : 19,
-                      // Light Mode dibiarkan murni 100% tajam tanpa overlay buram/pucat;
-                      // Dark Mode hanya diberi sentuhan sapphire super tipis agar nama jalan tetap tajam.
+                      maxNativeZoom: 19,
+                      // Light Mode murni OSM tajam 100%; Dark Mode memakai matriks
+                      // dark-cartography pada ubin OSM asli (bebas API Key & watermark).
                       tileBuilder: isDarkTiles
                           ? (tileCtx, tileWidget, tile) => ColorFiltered(
-                              colorFilter: ColorFilter.mode(
-                                colorScheme.surface.withValues(alpha: 0.08),
-                                BlendMode.screen,
+                              colorFilter: const ColorFilter.matrix(
+                                _darkOsmTileMatrix,
                               ),
                               child: tileWidget,
                             )

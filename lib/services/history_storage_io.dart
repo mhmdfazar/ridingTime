@@ -68,9 +68,11 @@ class _IoHistoryStorage implements HistoryStorage {
       try {
         return await _channel.invokeMethod<String>('read', {'key': key});
       } on MissingPluginException {
-        _channelUnavailable = true;
+        if (!Platform.isAndroid && !Platform.isIOS) {
+          _channelUnavailable = true;
+        }
       } catch (_) {
-        _channelUnavailable = true;
+        // Jangan menonaktifkan channel permanen pada Android/iOS jika terjadi error sementara.
       }
     }
     final map = await _readDesktopMap();
@@ -87,9 +89,11 @@ class _IoHistoryStorage implements HistoryStorage {
         });
         return;
       } on MissingPluginException {
-        _channelUnavailable = true;
+        if (!Platform.isAndroid && !Platform.isIOS) {
+          _channelUnavailable = true;
+        }
       } catch (_) {
-        _channelUnavailable = true;
+        // Pertahankan channel aktif agar penyimpanan berikutnya tetap berjalan.
       }
     }
     final map = await _readDesktopMap();
@@ -104,9 +108,11 @@ class _IoHistoryStorage implements HistoryStorage {
         await _channel.invokeMethod<bool>('delete', {'key': key});
         return;
       } on MissingPluginException {
-        _channelUnavailable = true;
+        if (!Platform.isAndroid && !Platform.isIOS) {
+          _channelUnavailable = true;
+        }
       } catch (_) {
-        _channelUnavailable = true;
+        // Pertahankan channel aktif agar penghapusan berikutnya tetap berjalan.
       }
     }
     final map = await _readDesktopMap();

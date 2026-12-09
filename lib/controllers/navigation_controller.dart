@@ -697,6 +697,106 @@ class NavigationController extends ChangeNotifier {
         _completedDistanceKm = savedDist;
       }
 
+      final savedTheme = decoded['themeMode']?.toString();
+      if (savedTheme == ThemeMode.dark.name) {
+        _themeMode = ThemeMode.dark;
+      } else if (savedTheme == ThemeMode.light.name) {
+        _themeMode = ThemeMode.light;
+      }
+
+      // Pulihkan posisi terakhir pengendara & status tiba di Goal State agar saat APK
+      // ditutup/dibuka kembali, pengendara tetap menetap di tujuan terakhir (tidak reset ke Alun-Alun).
+      final savedOriginId = decoded['riderOriginNodeId']?.toString();
+      final savedLastPhase = decoded['lastPhase']?.toString();
+      final savedRouteOriginId = decoded['lastRouteOriginNodeId']?.toString();
+      final savedRouteDestId = decoded['lastRouteDestinationNodeId']?.toString();
+      final savedWpId = decoded['selectedWaypointId']?.toString();
+
+      if (savedOriginId != null && _map.nodeById(savedOriginId) != null) {
+        _riderOriginNodeId = savedOriginId;
+      }
+
+      Waypoint? findSavedWaypoint(String? wpId, String? nodeId) {
+        for (final wp in _waypoints) {
+          if ((wpId != null && wp.id == wpId) ||
+              (nodeId != null && wp.nodeId == nodeId)) {
+            return wp;
+          }
+        }
+        if (nodeId != null) {
+          final node = _map.nodeById(nodeId);
+          if (node != null) {
+            return Waypoint(
+              id: wpId ?? 'wp_custom_${node.id}',
+              name: node.label ?? node.id,
+              district: node.district ?? 'Kota & Kab. Serang',
+              nodeId: node.id,
+              position: node.position,
+              category: WaypointCategory.custom,
+              trafficBadge: TrafficBadge.lancar,
+              accentColor: const Color(0xFF014BAA),
+              isCustomPin: true,
+            );
+          }
+        }
+        return null;
+      }
+
+      if (savedLastPhase == RidePhase.arrived.name &&
+          savedRouteOriginId != null &&
+          savedRouteDestId != null &&
+          _map.nodeById(savedRouteOriginId) != null &&
+          _map.nodeById(savedRouteDestId) != null) {
+        final targetWp = findSavedWaypoint(savedWpId, savedRouteDestId);
+        if (targetWp != null) {
+          _selectedWaypoint = targetWp;
+          if (targetWp.isCustomPin) _customWaypoint = targetWp;
+        }
+        _riderOriginNodeId = savedRouteDestId;
+        _activeResult = _pathfinder.findPath(
+          map: _map,
+          originNodeId: savedRouteOriginId,
+          destinationNodeId: savedRouteDestId,
+        );
+        _phase = RidePhase.arrived;
+        searchProgress.value = 1.0;
+        rideProgress.value = 1.0;
+        _isFollowingRider = false;
+        _cachedDynamicGraph = null;
+        _cachedGraphKey = null;
+        _cameraFocusNonce++;
+      } else if (savedOriginId != null &&
+          _map.nodeById(savedOriginId) != null &&
+          savedOriginId != _initialOriginNodeId) {
+        final targetWp = findSavedWaypoint(savedWpId, savedRouteDestId);
+        if (targetWp != null && targetWp.nodeId != _riderOriginNodeId) {
+          _selectedWaypoint = targetWp;
+          if (targetWp.isCustomPin) _customWaypoint = targetWp;
+          _activeResult = _pathfinder.findPath(
+            map: _map,
+            originNodeId: _riderOriginNodeId,
+            destinationNodeId: targetWp.nodeId,
+          );
+          _phase = (_activeResult?.found ?? false)
+              ? RidePhase.routeReady
+              : RidePhase.idle;
+          searchProgress.value = 1.0;
+          rideProgress.value = 0.0;
+        } else {
+          final originWp = findSavedWaypoint(savedWpId, _riderOriginNodeId);
+          if (originWp != null) {
+            _selectedWaypoint = originWp;
+          }
+          _activeResult = null;
+          _phase = RidePhase.idle;
+          searchProgress.value = 1.0;
+          rideProgress.value = 0.0;
+        }
+        _cachedDynamicGraph = null;
+        _cachedGraphKey = null;
+        _cameraFocusNonce++;
+      }
+
       if (!_disposed) {
         notifyListeners();
       }
@@ -712,6 +812,12 @@ class NavigationController extends ChangeNotifier {
         'historySeq': _historySeq,
         'completedRidesCount': _completedRidesCount,
         'completedDistanceKm': _completedDistanceKm,
+        'riderOriginNodeId': _riderOriginNodeId,
+        'selectedWaypointId': _selectedWaypoint?.id,
+        'lastRouteOriginNodeId': _activeResult?.originNodeId,
+        'lastRouteDestinationNodeId': _activeResult?.destinationNodeId,
+        'lastPhase': _phase.name,
+        'themeMode': _themeMode.name,
         'savedWaypointIds': _savedWaypointIds.toList(growable: false),
         'history': [for (final entry in _history) entry.toJson()],
       };
@@ -719,6 +825,33 @@ class NavigationController extends ChangeNotifier {
     } catch (_) {
       // Abaikan kegagalan I/O lokal agar navigasi tetap responsif.
     }
+  }
+
+  /// Menghapus beberapa catatan riwayat sekaligus (multi-select) dan menyimpan permanen.
+  int deleteHistoryEntries(List<RideHistoryEntry> entries) {
+    if (entries.isEmpty) return 0;
+    final before = _history.length;
+    for (final entry in entries) {
+      _history.removeWhere((item) => item.isSameRecord(entry));
+      if (entry.status == HistoryEntryStatus.tersimpan &&
+          entry.waypointId != null) {
+        final stillSaved = _history.any(
+          (item) =>
+              item.status == HistoryEntryStatus.tersimpan &&
+              item.waypointId == entry.waypointId,
+        );
+        if (!stillSaved) {
+          _savedWaypointIds.remove(entry.waypointId);
+        }
+      }
+    }
+    final removed = before - _history.length;
+    if (removed > 0) {
+      _userMutatedHistory = true;
+      unawaited(_persistHistory());
+      notifyListeners();
+    }
+    return removed;
   }
 
   /// Menghapus satu catatan riwayat dan menyimpan perubahan secara permanen.
@@ -779,7 +912,9 @@ class NavigationController extends ChangeNotifier {
   }
 
   /// Menyimpan atau menghapus simpanan sebuah waypoint ke daftar Riwayat / Save.
-  void toggleSaveWaypoint(Waypoint wp) {
+  /// Mengembalikan `true` jika kini tersimpan, atau `false` jika dihapus dari simpanan.
+  bool toggleSaveWaypoint(Waypoint wp) {
+    final bool nowSaved;
     if (_savedWaypointIds.contains(wp.id)) {
       _savedWaypointIds.remove(wp.id);
       _history.removeWhere(
@@ -787,6 +922,7 @@ class NavigationController extends ChangeNotifier {
             entry.waypointId == wp.id &&
             entry.status == HistoryEntryStatus.tersimpan,
       );
+      nowSaved = false;
     } else {
       _savedWaypointIds.add(wp.id);
       final distKm = straightLineDistanceKm(wp) * 1.24;
@@ -813,10 +949,12 @@ class NavigationController extends ChangeNotifier {
           formulaSummary: 'f(n) = g(n) + h(n) · Disimpan',
         ),
       );
+      nowSaved = true;
     }
     _userMutatedHistory = true;
     unawaited(_persistHistory());
     notifyListeners();
+    return nowSaved;
   }
 
   /// Membuka sebuah entri riwayat / rute tersimpan kembali di halaman Peta atau Graf A*.
@@ -894,6 +1032,8 @@ class NavigationController extends ChangeNotifier {
       _cameraFocusNonce++;
       notifyListeners();
     }
+    _userMutatedHistory = true;
+    unawaited(_persistHistory());
   }
 
   /// Meminta kamera peta memfokuskan tampilan ke rute atau posisi rider aktif.
@@ -916,11 +1056,12 @@ class NavigationController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Mengubah tema antara terang dan gelap.
+  /// Mengubah tema antara terang dan gelap dan menyimpannya ke penyimpanan lokal.
   void toggleThemeMode() {
     _themeMode = _themeMode == ThemeMode.light
         ? ThemeMode.dark
         : ThemeMode.light;
+    unawaited(_persistHistory());
     notifyListeners();
   }
 
@@ -1140,6 +1281,20 @@ class NavigationController extends ChangeNotifier {
   }
 
   void _runSearchTo(Waypoint target, {bool focusCamera = false}) {
+    // Jika pengendara sudah tiba dan menetap di Goal State yang sama, pertahankan
+    // bekas rute perjalanannya agar tidak reset ke 0 km saat dibuka ulang.
+    if (target.nodeId == _riderOriginNodeId &&
+        _phase == RidePhase.arrived &&
+        _activeResult != null &&
+        _activeResult!.found &&
+        _activeResult!.destinationNodeId == target.nodeId) {
+      if (focusCamera) {
+        _cameraFocusNonce++;
+      }
+      notifyListeners();
+      return;
+    }
+
     rideProgress.value = 0.0;
     searchProgress.value = 0.0;
 
@@ -1420,12 +1575,17 @@ class NavigationController extends ChangeNotifier {
     if (_phase != RidePhase.riding) return;
     rideProgress.value = 1.0;
     _phase = RidePhase.arrived;
+    // Matikan auto-follow & picu zoom-out otomatis agar seluruh bekas rute perjalanan terlihat jelas.
+    _isFollowingRider = false;
+    _cameraFocusNonce++;
 
     final result = _activeResult;
     final dest = _selectedWaypoint;
     if (result != null && result.found) {
       _completedDistanceKm += result.metrics.totalDistanceKm;
       _completedRidesCount++;
+      // Tetapkan posisi pengendara di Goal State tujuan SEBELUM menyimpan ke database lokal.
+      _riderOriginNodeId = result.destinationNodeId;
       if (dest != null) {
         final originName =
             _map.nodeById(result.originNodeId)?.label ??
@@ -1456,10 +1616,9 @@ class NavigationController extends ChangeNotifier {
         if (_history.length > 60) {
           _history.removeLast();
         }
-        _userMutatedHistory = true;
-        unawaited(_persistHistory());
       }
-      _riderOriginNodeId = result.destinationNodeId;
+      _userMutatedHistory = true;
+      unawaited(_persistHistory());
     }
 
     notifyListeners();

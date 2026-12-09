@@ -16,6 +16,7 @@ import 'package:riding_time/services/history_storage.dart';
 import 'package:riding_time/widgets/common/animated_theme_toggle.dart';
 import 'package:riding_time/widgets/common/floating_glass_navbar.dart';
 import 'package:riding_time/widgets/common/glow_button.dart';
+import 'package:riding_time/widgets/common/top_toast.dart';
 import 'package:riding_time/widgets/dashboard/astar_explanation_sheet.dart';
 import 'package:riding_time/widgets/dashboard/astar_formula_panel.dart';
 import 'package:riding_time/widgets/dashboard/waypoint_list_panel.dart';
@@ -162,17 +163,16 @@ void main() {
         isTrue,
       );
 
-      // Verifikasi TileLayer Light Mode menggunakan OpenStreetMap detail (tanpa watermark & tanpa overlay buram).
+      // Verifikasi TileLayer Light Mode menggunakan OpenStreetMap detail (bebas API Key & watermark CartoDB).
       final tileLayer = tester.widget<TileLayer>(find.byType(TileLayer));
       expect(
         tileLayer.urlTemplate,
         'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
       );
-      expect(
-        tileLayer.fallbackUrl,
-        'https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
-      );
+      expect(tileLayer.fallbackUrl, isNull);
       expect(tileLayer.tileBuilder, isNull);
+      // Verifikasi bilah atas peta menampilkan pencarian tujuan (menggantikan logo ridingTime).
+      expect(find.textContaining('Cari tujuan'), findsOneWidget);
 
       // Pastikan pencarian A* selesai ke routeReady.
       await tester.pump(const Duration(milliseconds: 5800));
@@ -205,6 +205,11 @@ void main() {
       await tester.pump(const Duration(seconds: 15));
       expect(controller.phase, RidePhase.arrived);
       expect(controller.completedRidesCount, 1);
+      // Pastikan pop-up notifikasi atas "berhasil tersimpan" tampil saat tiba di Goal State.
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.textContaining('berhasil tersimpan'), findsOneWidget);
+      TopToast.dismiss();
+      await tester.pump();
 
       // Verifikasi mode Graf A* setelah Tiba di Goal State.
       await tester.tap(find.text('Graf A*'));
@@ -238,15 +243,16 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
       expect(controller.mapViewMode, MapViewMode.cityMap);
 
-      // Verifikasi sinkronisasi Dark Mode TileLayer (CartoDB Dark Matter retina @2x).
+      // Verifikasi sinkronisasi Dark Mode TileLayer: menggunakan OSM gratis + matriks dark cartography (bebas watermark API KEY).
       controller.toggleThemeMode();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
       final darkTileLayer = tester.widget<TileLayer>(find.byType(TileLayer));
       expect(
         darkTileLayer.urlTemplate,
-        'https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png',
+        'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
       );
+      expect(darkTileLayer.tileBuilder, isNotNull);
       controller.toggleThemeMode();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
@@ -284,8 +290,26 @@ void main() {
 
       await tester.tap(find.byTooltip('Hapus Riwayat').first);
       await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('Hapus Riwayat?'), findsOneWidget);
+      expect(
+        find.textContaining('Apa Anda yakin ingin menghapus riwayat'),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Hapus'),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 250));
       expect(controller.history.length, beforeDeleteCount - 1);
+      expect(find.textContaining('Berhasil terhapus:'), findsOneWidget);
       expect(find.text('Urungkan'), findsOneWidget);
+      TopToast.dismiss();
+      await tester.pump();
+
+      // Uji tombol Pilih (multi-select) tersedia di halaman Riwayat.
+      expect(find.text('Pilih'), findsOneWidget);
 
       await tester.tap(find.text('Hapus'));
       await tester.pump(const Duration(milliseconds: 250));
@@ -295,6 +319,8 @@ void main() {
       expect(controller.history, isEmpty);
       expect(find.text('Belum ada riwayat penjelajahan'), findsOneWidget);
       expect(find.byType(GlowActionButton), findsWidgets);
+      TopToast.dismiss();
+      await tester.pump();
     },
   );
 

@@ -5,6 +5,7 @@ import '../core/theme/app_theme.dart';
 import '../models/ride_state.dart';
 import '../widgets/common/floating_glass_navbar.dart';
 import '../widgets/common/glow_button.dart';
+import '../widgets/common/top_toast.dart';
 
 /// Halaman Riwayat Perjalanan & Rute Tersimpan dengan tata letak bersih bergaya
 /// kartu ringkas berbatas garis putus-putus, bilah pencarian pil, dan filter status.
@@ -24,6 +25,39 @@ class _HistoryScreenState extends State<HistoryScreen> {
   final TextEditingController _searchController = TextEditingController();
   String _query = '';
   HistoryEntryStatus? _selectedStatus;
+  bool _selectionMode = false;
+  final Set<String> _selectedKeys = <String>{};
+
+  String _entryKey(RideHistoryEntry entry) =>
+      '${entry.idCode}_${entry.completedAt.microsecondsSinceEpoch}';
+
+  void _toggleSelectionMode({RideHistoryEntry? initialEntry}) {
+    setState(() {
+      if (_selectionMode && initialEntry == null) {
+        _selectionMode = false;
+        _selectedKeys.clear();
+      } else {
+        _selectionMode = true;
+        if (initialEntry != null) {
+          _selectedKeys.add(_entryKey(initialEntry));
+        }
+      }
+    });
+  }
+
+  void _toggleEntrySelected(RideHistoryEntry entry) {
+    final key = _entryKey(entry);
+    setState(() {
+      if (_selectedKeys.contains(key)) {
+        _selectedKeys.remove(key);
+        if (_selectedKeys.isEmpty) {
+          _selectionMode = false;
+        }
+      } else {
+        _selectedKeys.add(key);
+      }
+    });
+  }
 
   static const List<String> _months = [
     'Jan',
@@ -65,27 +99,164 @@ class _HistoryScreenState extends State<HistoryScreen> {
     }).toList(growable: false);
   }
 
-  void _deleteSingleEntry(
+  Future<bool> _confirmDeleteSingleDialog(
+    BuildContext context,
+    RideHistoryEntry entry,
+  ) async {
+    final palette = context.palette;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          backgroundColor: palette.cardBg,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+          title: Text(
+            'Hapus Riwayat?',
+            style: Theme.of(ctx).textTheme.titleLarge?.copyWith(
+              fontFamily: 'BricolageGrotesque',
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          content: Text(
+            'Apa Anda yakin ingin menghapus riwayat "${entry.destinationName}" ini?',
+            style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
+              color: palette.textSecondary,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(
+                'Batal',
+                style: TextStyle(color: palette.textMuted),
+              ),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: palette.statusDanger,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Hapus'),
+            ),
+          ],
+        );
+      },
+    );
+    return confirmed == true;
+  }
+
+  Future<void> _confirmAndDeleteSingleEntry(
+    BuildContext context,
+    NavigationController ctrl,
+    RideHistoryEntry entry,
+  ) async {
+    final confirmed = await _confirmDeleteSingleDialog(context, entry);
+    if (!context.mounted || !confirmed) return;
+    _performDeleteSingleEntry(context, ctrl, entry);
+  }
+
+  void _performDeleteSingleEntry(
     BuildContext context,
     NavigationController ctrl,
     RideHistoryEntry entry,
   ) {
     final removedIndex = ctrl.deleteHistoryEntry(entry);
     if (removedIndex < 0) return;
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text('Riwayat "${entry.destinationName}" dihapus.'),
-        duration: const Duration(seconds: 3),
-        action: SnackBarAction(
-          label: 'Urungkan',
-          onPressed: () {
-            ctrl.restoreHistoryEntry(entry, index: removedIndex);
-          },
-        ),
-      ),
+    _selectedKeys.remove(_entryKey(entry));
+    TopToast.show(
+      context,
+      message: 'Berhasil terhapus: "${entry.destinationName}"',
+      type: TopToastType.deleted,
+      actionLabel: 'Urungkan',
+      onAction: () {
+        ctrl.restoreHistoryEntry(entry, index: removedIndex);
+        if (context.mounted) {
+          TopToast.show(
+            context,
+            message: 'Berhasil dikembalikan: "${entry.destinationName}"',
+            type: TopToastType.success,
+          );
+        }
+      },
     );
+  }
+
+  Future<void> _confirmAndDeleteSelected(
+    BuildContext context,
+    NavigationController ctrl,
+    List<RideHistoryEntry> allEntries,
+  ) async {
+    final selectedEntries = allEntries
+        .where((e) => _selectedKeys.contains(_entryKey(e)))
+        .toList(growable: false);
+    if (selectedEntries.isEmpty) return;
+
+    final palette = context.palette;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          backgroundColor: palette.cardBg,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+          title: Text(
+            'Hapus ${selectedEntries.length} Riwayat?',
+            style: Theme.of(ctx).textTheme.titleLarge?.copyWith(
+              fontFamily: 'BricolageGrotesque',
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          content: Text(
+            'Apa Anda yakin ingin menghapus ${selectedEntries.length} riwayat yang dipilih ini secara permanen?',
+            style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
+              color: palette.textSecondary,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: Text(
+                'Batal',
+                style: TextStyle(color: palette.textMuted),
+              ),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: palette.statusDanger,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text('Hapus (${selectedEntries.length})'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (!context.mounted || confirmed != true) return;
+
+    final removed = ctrl.deleteHistoryEntries(selectedEntries);
+    setState(() {
+      _selectedKeys.clear();
+      _selectionMode = false;
+    });
+    if (removed > 0) {
+      TopToast.show(
+        context,
+        message: '$removed riwayat berhasil terhapus.',
+        type: TopToastType.deleted,
+      );
+    }
   }
 
   Future<void> _showClearHistoryDialog(
@@ -117,8 +288,8 @@ class _HistoryScreenState extends State<HistoryScreen> {
           ),
           content: Text(
             hasSaved && hasNonSaved
-                ? 'Pilih hapus riwayat penjelajahan saja agar rute tersimpan tetap aman, atau hapus seluruh daftar secara permanen.'
-                : 'Semua data riwayat perjalanan yang dipilih akan dihapus secara permanen dari perangkat ini.',
+                ? 'Apa Anda yakin ingin menghapus riwayat ini? Pilih hapus penjelajahan saja agar rute tersimpan tetap aman, atau hapus semua secara permanen.'
+                : 'Apa Anda yakin ingin menghapus seluruh riwayat ini secara permanen?',
             style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
               color: palette.textSecondary,
             ),
@@ -163,17 +334,16 @@ class _HistoryScreenState extends State<HistoryScreen> {
     final keepSaved = choice == 'keep_saved';
     final count = ctrl.clearHistory(keepSaved: keepSaved);
     if (count > 0) {
-      final messenger = ScaffoldMessenger.of(context);
-      messenger.hideCurrentSnackBar();
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            keepSaved
-                ? '$count riwayat penjelajahan dihapus. Rute tersimpan tetap aman.'
-                : '$count riwayat perjalanan berhasil dihapus permanen.',
-          ),
-          duration: const Duration(seconds: 3),
-        ),
+      setState(() {
+        _selectedKeys.clear();
+        _selectionMode = false;
+      });
+      TopToast.show(
+        context,
+        message: keepSaved
+            ? '$count riwayat penjelajahan berhasil terhapus.'
+            : '$count riwayat perjalanan berhasil terhapus.',
+        type: TopToastType.deleted,
       );
     }
   }
@@ -254,8 +424,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                 Material(
                                   color: Colors.transparent,
                                   child: InkWell(
-                                    onTap: () =>
-                                        _showClearHistoryDialog(context, ctrl),
+                                    onTap: _toggleSelectionMode,
                                     borderRadius: BorderRadius.circular(
                                       RidingRadius.pill,
                                     ),
@@ -265,35 +434,45 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                         vertical: 7,
                                       ),
                                       decoration: BoxDecoration(
-                                        color: palette.statusDanger.withValues(
-                                          alpha: palette.isDark ? 0.20 : 0.10,
-                                        ),
+                                        color: _selectionMode
+                                            ? palette.brandPrimary
+                                            : palette.brandPrimary.withValues(
+                                                alpha: palette.isDark
+                                                    ? 0.20
+                                                    : 0.10,
+                                              ),
                                         borderRadius: BorderRadius.circular(
                                           RidingRadius.pill,
                                         ),
                                         border: Border.all(
-                                          color: palette.statusDanger
-                                              .withValues(alpha: 0.34),
+                                          color: palette.brandPrimary
+                                              .withValues(alpha: 0.36),
                                         ),
                                       ),
                                       child: Row(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
                                           Icon(
-                                            Icons.delete_sweep_rounded,
-                                            size: 16,
-                                            color: palette.statusDanger,
+                                            _selectionMode
+                                                ? Icons.close_rounded
+                                                : Icons.checklist_rounded,
+                                            size: 15,
+                                            color: _selectionMode
+                                                ? palette.onBrandPrimary
+                                                : palette.brandPrimary,
                                           ),
                                           const SizedBox(width: 5),
                                           Text(
-                                            'Hapus',
+                                            _selectionMode ? 'Batal' : 'Pilih',
                                             style: Theme.of(context)
                                                 .textTheme
                                                 .labelLarge
                                                 ?.copyWith(
                                                   fontSize: 12,
                                                   fontWeight: FontWeight.w700,
-                                                  color: palette.statusDanger,
+                                                  color: _selectionMode
+                                                      ? palette.onBrandPrimary
+                                                      : palette.brandPrimary,
                                                 ),
                                           ),
                                         ],
@@ -301,9 +480,171 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                     ),
                                   ),
                                 ),
+                                if (!_selectionMode) ...[
+                                  const SizedBox(width: 6),
+                                  Material(
+                                    color: Colors.transparent,
+                                    child: InkWell(
+                                      onTap: () => _showClearHistoryDialog(
+                                        context,
+                                        ctrl,
+                                      ),
+                                      borderRadius: BorderRadius.circular(
+                                        RidingRadius.pill,
+                                      ),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 11,
+                                          vertical: 7,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: palette.statusDanger
+                                              .withValues(
+                                                alpha: palette.isDark
+                                                    ? 0.20
+                                                    : 0.10,
+                                              ),
+                                          borderRadius: BorderRadius.circular(
+                                            RidingRadius.pill,
+                                          ),
+                                          border: Border.all(
+                                            color: palette.statusDanger
+                                                .withValues(alpha: 0.34),
+                                          ),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(
+                                              Icons.delete_sweep_rounded,
+                                              size: 16,
+                                              color: palette.statusDanger,
+                                            ),
+                                            const SizedBox(width: 5),
+                                            Text(
+                                              'Hapus',
+                                              style: Theme.of(context)
+                                                  .textTheme
+                                                  .labelLarge
+                                                  ?.copyWith(
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: palette.statusDanger,
+                                                  ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ],
                             ],
                           ),
+                          if (_selectionMode && visibleEntries.isNotEmpty) ...[
+                            const SizedBox(height: 12),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
+                              ),
+                              decoration: BoxDecoration(
+                                color: palette.cardBg,
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(
+                                  color: palette.brandPrimary.withValues(
+                                    alpha: 0.38,
+                                  ),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    Icons.check_circle_outline_rounded,
+                                    size: 18,
+                                    color: palette.brandPrimary,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      '${_selectedKeys.length} riwayat dipilih',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleSmall
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                    ),
+                                  ),
+                                  TextButton(
+                                    onPressed: () {
+                                      setState(() {
+                                        final allVisibleSelected =
+                                            visibleEntries.every(
+                                              (e) => _selectedKeys.contains(
+                                                _entryKey(e),
+                                              ),
+                                            );
+                                        if (allVisibleSelected) {
+                                          _selectedKeys.clear();
+                                        } else {
+                                          for (final e in visibleEntries) {
+                                            _selectedKeys.add(_entryKey(e));
+                                          }
+                                        }
+                                      });
+                                    },
+                                    child: Text(
+                                      visibleEntries.every(
+                                            (e) => _selectedKeys.contains(
+                                              _entryKey(e),
+                                            ),
+                                          )
+                                          ? 'Kosongkan'
+                                          : 'Pilih Semua',
+                                      style: TextStyle(
+                                        color: palette.brandPrimary,
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 12,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  FilledButton.icon(
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: palette.statusDanger,
+                                      foregroundColor: Colors.white,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 8,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                    ),
+                                    onPressed: _selectedKeys.isEmpty
+                                        ? null
+                                        : () => _confirmAndDeleteSelected(
+                                            context,
+                                            ctrl,
+                                            allEntries,
+                                          ),
+                                    icon: const Icon(
+                                      Icons.delete_outline_rounded,
+                                      size: 16,
+                                    ),
+                                    label: Text(
+                                      'Hapus (${_selectedKeys.length})',
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 14),
                           // Search Pill Bar
                           Container(
@@ -491,12 +832,17 @@ class _HistoryScreenState extends State<HistoryScreen> {
                           else
                             for (final entry in visibleEntries) ...[
                               Dismissible(
-                                key: ValueKey(
-                                  '${entry.idCode}_${entry.completedAt.microsecondsSinceEpoch}',
+                                key: ValueKey(_entryKey(entry)),
+                                direction: _selectionMode
+                                    ? DismissDirection.none
+                                    : DismissDirection.endToStart,
+                                confirmDismiss: (_) =>
+                                    _confirmDeleteSingleDialog(context, entry),
+                                onDismissed: (_) => _performDeleteSingleEntry(
+                                  context,
+                                  ctrl,
+                                  entry,
                                 ),
-                                direction: DismissDirection.endToStart,
-                                onDismissed: (_) =>
-                                    _deleteSingleEntry(context, ctrl, entry),
                                 background: Container(
                                   alignment: Alignment.centerRight,
                                   padding: const EdgeInsets.symmetric(
@@ -526,12 +872,33 @@ class _HistoryScreenState extends State<HistoryScreen> {
                                     ],
                                   ),
                                 ),
-                                child: _HistoryRouteCard(
-                                  entry: entry,
-                                  formattedDate: _formatDate(entry.completedAt),
-                                  onTap: () => ctrl.openHistoryEntryInMap(entry),
-                                  onDelete: () =>
-                                      _deleteSingleEntry(context, ctrl, entry),
+                                child: GestureDetector(
+                                  onLongPress: () => _toggleSelectionMode(
+                                    initialEntry: entry,
+                                  ),
+                                  child: _HistoryRouteCard(
+                                    entry: entry,
+                                    formattedDate: _formatDate(
+                                      entry.completedAt,
+                                    ),
+                                    selectionMode: _selectionMode,
+                                    isSelected: _selectedKeys.contains(
+                                      _entryKey(entry),
+                                    ),
+                                    onTap: () {
+                                      if (_selectionMode) {
+                                        _toggleEntrySelected(entry);
+                                      } else {
+                                        ctrl.openHistoryEntryInMap(entry);
+                                      }
+                                    },
+                                    onDelete: () =>
+                                        _confirmAndDeleteSingleEntry(
+                                          context,
+                                          ctrl,
+                                          entry,
+                                        ),
+                                  ),
                                 ),
                               ),
                               const SizedBox(height: 12),
@@ -598,12 +965,16 @@ class _HistoryRouteCard extends StatelessWidget {
     required this.formattedDate,
     required this.onTap,
     required this.onDelete,
+    this.selectionMode = false,
+    this.isSelected = false,
   });
 
   final RideHistoryEntry entry;
   final String formattedDate;
   final VoidCallback onTap;
   final VoidCallback onDelete;
+  final bool selectionMode;
+  final bool isSelected;
 
   @override
   Widget build(BuildContext context) {
@@ -630,7 +1001,12 @@ class _HistoryRouteCard extends StatelessWidget {
 
     return HoverGlowContainer(
       glowColor: palette.royalBlue,
-      backgroundColor: palette.cardBg,
+      backgroundColor: isSelected
+          ? palette.brandPrimary.withValues(alpha: palette.isDark ? 0.16 : 0.06)
+          : palette.cardBg,
+      borderColor: isSelected
+          ? palette.brandPrimary
+          : palette.cardBorder.withValues(alpha: 0.7),
       borderRadius: const BorderRadius.all(Radius.circular(20)),
       enableGlow: false,
       baseShadows: [
@@ -645,10 +1021,39 @@ class _HistoryRouteCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Baris Atas: Ikon Bulat + Nama Tujuan & Subjudul + Angka Jarak/Waktu di Kanan
+          // Baris Atas: Checkbox (saat mode pilih) + Ikon Bulat + Nama Tujuan & Subjudul + Angka Jarak/Waktu
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (selectionMode) ...[
+                Padding(
+                  padding: const EdgeInsets.only(top: 9, right: 10),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    width: 24,
+                    height: 24,
+                    decoration: BoxDecoration(
+                      color: isSelected
+                          ? palette.brandPrimary
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: isSelected
+                            ? palette.brandPrimary
+                            : palette.textMuted.withValues(alpha: 0.6),
+                        width: 1.8,
+                      ),
+                    ),
+                    child: isSelected
+                        ? Icon(
+                            Icons.check_rounded,
+                            size: 16,
+                            color: palette.onBrandPrimary,
+                          )
+                        : null,
+                  ),
+                ),
+              ],
               Container(
                 width: 42,
                 height: 42,

@@ -10,14 +10,19 @@ class SerangGeoBounds {
   /// Titik pusat default: Alun-Alun Kota Serang.
   static const LatLng center = LatLng(-6.1174, 106.1537);
 
-  /// Batas barat daya wilayah Kota & Kabupaten Serang.
+  /// Batas barat daya wilayah data Kota & Kabupaten Serang.
   static const LatLng southWest = LatLng(-6.35, 105.82);
 
-  /// Batas timur laut wilayah Kota & Kabupaten Serang.
+  /// Batas timur laut wilayah data Kota & Kabupaten Serang.
   static const LatLng northEast = LatLng(-5.90, 106.45);
 
+  /// Batas geser kamera yang lebih lega agar titik pinggir seperti Pulo Ampel,
+  /// Anyer, Cikande, dan Pamarayan bisa digeser ke tengah layar (tidak tertutup header/sheet).
+  static const LatLng cameraSouthWest = LatLng(-6.75, 105.40);
+  static const LatLng cameraNorthEast = LatLng(-5.50, 106.90);
+
   static const double initialZoom = 13.5;
-  static const double minZoom = 10.5;
+  static const double minZoom = 9.0;
   static const double maxZoom = 18.5;
 
   /// Jari-jari bumi rata-rata (kilometer) untuk rumus jarak Haversine.

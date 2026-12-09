@@ -6,6 +6,7 @@ import '../models/ride_state.dart';
 import '../widgets/common/animated_theme_toggle.dart';
 import '../widgets/common/floating_glass_navbar.dart';
 import '../widgets/common/glow_button.dart';
+import '../widgets/common/top_toast.dart';
 import '../widgets/dashboard/astar_explanation_sheet.dart';
 
 /// Halaman Pengaturan (Settings) bergaya kartu terkelompok bersih (mengikuti
@@ -183,11 +184,10 @@ class _SettingsScreenState extends State<SettingsScreen>
   Future<void> _confirmClearHistory(BuildContext context) async {
     final ctrl = widget.controller;
     if (ctrl.history.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Riwayat penjelajahan sudah kosong.'),
-          duration: Duration(seconds: 2),
-        ),
+      TopToast.show(
+        context,
+        message: 'Riwayat penjelajahan sudah kosong.',
+        type: TopToastType.info,
       );
       return;
     }
@@ -217,8 +217,8 @@ class _SettingsScreenState extends State<SettingsScreen>
           ),
           content: Text(
             hasSaved && hasNonSaved
-                ? 'Anda dapat menghapus riwayat perjalanan saja sambil mempertahankan rute tersimpan, atau menghapus semuanya secara permanen.'
-                : 'Semua riwayat perjalanan akan dihapus secara permanen dari perangkat ini.',
+                ? 'Apa Anda yakin ingin menghapus riwayat ini? Pilih hapus penjelajahan saja agar rute tersimpan tetap aman, atau hapus semua secara permanen.'
+                : 'Apa Anda yakin ingin menghapus seluruh riwayat ini secara permanen?',
             style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
               color: palette.textSecondary,
             ),
@@ -263,15 +263,12 @@ class _SettingsScreenState extends State<SettingsScreen>
     final keepSaved = choice == 'keep_saved';
     final removed = ctrl.clearHistory(keepSaved: keepSaved);
     if (removed > 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            keepSaved
-                ? '$removed riwayat penjelajahan dihapus. Rute tersimpan tetap aman.'
-                : '$removed riwayat perjalanan dihapus permanen.',
-          ),
-          duration: const Duration(seconds: 3),
-        ),
+      TopToast.show(
+        context,
+        message: keepSaved
+            ? '$removed riwayat penjelajahan berhasil terhapus.'
+            : '$removed riwayat perjalanan berhasil terhapus.',
+        type: TopToastType.deleted,
       );
     }
   }
@@ -575,13 +572,11 @@ class _SettingsScreenState extends State<SettingsScreen>
                                   title: 'Reset ke Alun-Alun Serang',
                                   onTap: () {
                                     ctrl.resetToHub();
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      const SnackBar(
-                                        content: Text(
-                                          'Posisi rider dikembalikan ke Start State Alun-Alun Kota Serang.',
-                                        ),
-                                        duration: Duration(seconds: 2),
-                                      ),
+                                    TopToast.show(
+                                      context,
+                                      message:
+                                          'Posisi rider dikembalikan ke Alun-Alun Kota Serang.',
+                                      type: TopToastType.info,
                                     );
                                   },
                                 ),

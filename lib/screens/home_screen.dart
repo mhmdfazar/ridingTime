@@ -10,6 +10,7 @@ import '../models/waypoint.dart';
 import '../widgets/common/animated_theme_toggle.dart';
 import '../widgets/common/floating_glass_navbar.dart';
 import '../widgets/common/glow_button.dart';
+import '../widgets/common/top_toast.dart';
 import '../widgets/dashboard/astar_explanation_sheet.dart';
 
 /// Tampilan awal (Beranda) aplikasi ridingTime dengan desain header modern
@@ -2163,7 +2164,16 @@ class _WaypointDirectoryGrid extends StatelessWidget {
                 ),
                 IconButton(
                   tooltip: isSaved ? 'Hapus Simpanan' : 'Simpan ke Riwayat',
-                  onPressed: () => controller.toggleSaveWaypoint(wp),
+                  onPressed: () {
+                    final saved = controller.toggleSaveWaypoint(wp);
+                    TopToast.show(
+                      context,
+                      message: saved
+                          ? 'Berhasil tersimpan: "${wp.name}"'
+                          : 'Berhasil terhapus dari simpanan: "${wp.name}"',
+                      type: saved ? TopToastType.success : TopToastType.deleted,
+                    );
+                  },
                   constraints: const BoxConstraints(
                     minWidth: 38,
                     minHeight: 38,

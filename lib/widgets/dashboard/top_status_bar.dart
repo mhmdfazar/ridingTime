@@ -3,8 +3,10 @@ import 'package:material_ui/material_ui.dart';
 import '../../controllers/navigation_controller.dart';
 import '../../core/theme/app_theme.dart';
 import '../../models/ride_state.dart';
+import '../../models/waypoint.dart';
 import '../common/animated_theme_toggle.dart';
 import '../common/glow_button.dart';
+import '../common/top_toast.dart';
 
 /// Bilah navigasi atas responsif yang menampilkan identitas ridingTime,
 /// statistik sistem langsung (Perjalanan Aktif, Total Jarak, Status Sistem),
@@ -46,7 +48,11 @@ class TopStatusBar extends StatelessWidget {
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: _BrandLogo(palette: palette, compact: true),
+                      child: _MapGoalSearchBar(
+                        controller: controller,
+                        palette: palette,
+                        compact: true,
+                      ),
                     ),
                     const SizedBox(width: 6),
                     _HeaderIconButton(
@@ -133,7 +139,17 @@ class TopStatusBar extends StatelessWidget {
                 onPressed: () => controller.setTab(AppViewTab.home),
               ),
               SizedBox(width: isMedium ? 8 : 10),
-              _BrandLogo(palette: palette, compact: isMedium),
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  minWidth: isMedium ? 185 : 230,
+                  maxWidth: isMedium ? 225 : 276,
+                ),
+                child: _MapGoalSearchBar(
+                  controller: controller,
+                  palette: palette,
+                  compact: isMedium,
+                ),
+              ),
               SizedBox(width: isMedium ? 8 : 14),
               Expanded(
                 child: ValueListenableBuilder<double>(
@@ -284,104 +300,390 @@ class _GlassTopBarShell extends StatelessWidget {
   }
 }
 
-class _BrandLogo extends StatelessWidget {
-  const _BrandLogo({required this.palette, required this.compact});
+/// Bilah Pencarian Tujuan (Goal State) di bagian atas peta (menggantikan logo
+/// ridingTime pada mode Peta agar pengguna bisa langsung mencari & memilih tujuan).
+class _MapGoalSearchBar extends StatelessWidget {
+  const _MapGoalSearchBar({
+    required this.controller,
+    required this.palette,
+    required this.compact,
+  });
 
+  final NavigationController controller;
   final RidingPalette palette;
   final bool compact;
 
+  void _openGoalSearchSheet(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) => _MapGoalSearchSheet(controller: controller),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: compact ? 34 : 38,
-          height: compact ? 34 : 38,
+    final activeGoal = controller.selectedWaypoint;
+    final labelText = activeGoal != null
+        ? 'Cari tujuan · ${activeGoal.name}'
+        : 'Cari tujuan (Goal State)...';
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () => _openGoalSearchSheet(context),
+        borderRadius: BorderRadius.circular(RidingRadius.pill),
+        child: Container(
+          height: compact ? 38 : 42,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: [palette.brandPrimary, palette.brandSecondary],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
+            color: palette.cardAltBg,
+            borderRadius: BorderRadius.circular(RidingRadius.pill),
+            border: Border.all(
+              color: palette.brandPrimary.withValues(
+                alpha: palette.isDark ? 0.34 : 0.24,
+              ),
+              width: 1.1,
             ),
-            borderRadius: BorderRadius.circular(11),
-            boxShadow: [
-              BoxShadow(
-                color: palette.brandPrimary.withValues(alpha: 0.28),
-                blurRadius: 10,
-                offset: const Offset(0, 4),
-              ),
-            ],
           ),
-          child: Icon(
-            Icons.two_wheeler_rounded,
-            color: palette.onBrandPrimary,
-            size: 20,
-          ),
-        ),
-        const SizedBox(width: 10),
-        Flexible(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Row(
             children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Flexible(
-                    child: Text(
-                      'ridingTime',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontFamily: 'Syne',
-                        fontFamilyFallback: const ['BricolageGrotesque', 'Outfit'],
-                        fontSize: compact ? 15.5 : 18.5,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: -0.45,
-                        color: palette.textPrimary,
-                      ),
-                    ),
-                  ),
-                  if (!compact) ...[
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: palette.brandPrimary.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        'A* NAV',
-                        style: TextStyle(
-                          fontSize: 9.5,
-                          fontWeight: FontWeight.w800,
-                          color: palette.brandPrimary,
-                          letterSpacing: 0.4,
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
+              Icon(
+                Icons.search_rounded,
+                size: compact ? 18 : 19,
+                color: palette.brandPrimary,
               ),
-              if (!compact)
-                Text(
-                  'Peta Kota & Kab. Serang · Navigasi A*',
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  labelText,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w500,
-                    color: palette.textMuted,
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    fontSize: compact ? 12.5 : 13,
+                    fontWeight: FontWeight.w600,
+                    color: palette.textPrimary,
                   ),
                 ),
+              ),
+              const SizedBox(width: 4),
+              Icon(
+                Icons.tune_rounded,
+                size: 15,
+                color: palette.textMuted,
+              ),
             ],
           ),
         ),
-      ],
+      ),
+    );
+  }
+}
+
+class _MapGoalSearchSheet extends StatefulWidget {
+  const _MapGoalSearchSheet({required this.controller});
+
+  final NavigationController controller;
+
+  @override
+  State<_MapGoalSearchSheet> createState() => _MapGoalSearchSheetState();
+}
+
+class _MapGoalSearchSheetState extends State<_MapGoalSearchSheet> {
+  final TextEditingController _queryController = TextEditingController();
+  String _query = '';
+
+  @override
+  void dispose() {
+    _queryController.dispose();
+    super.dispose();
+  }
+
+  List<Waypoint> _filtered() {
+    final q = _query.trim().toLowerCase();
+    final all = widget.controller.waypoints;
+    if (q.isEmpty) return all;
+    return all
+        .where(
+          (wp) =>
+              wp.name.toLowerCase().contains(q) ||
+              wp.district.toLowerCase().contains(q) ||
+              wp.categoryLabel.toLowerCase().contains(q),
+        )
+        .toList(growable: false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final ctrl = widget.controller;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final maxSheetHeight = MediaQuery.sizeOf(context).height * 0.78;
+
+    return AnimatedBuilder(
+      animation: ctrl,
+      builder: (context, _) {
+        final originLabel =
+            ctrl.map.nodeById(ctrl.riderOriginNodeId)?.label ??
+            'Alun-Alun Kota Serang';
+        final results = _filtered();
+
+        return Container(
+          constraints: BoxConstraints(maxHeight: maxSheetHeight),
+          padding: EdgeInsets.fromLTRB(16, 12, 16, bottomInset + 16),
+          decoration: BoxDecoration(
+            color: palette.canvasBg,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+            border: Border(top: BorderSide(color: palette.cardBorder)),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 42,
+                  height: 4.5,
+                  margin: const EdgeInsets.only(bottom: 12),
+                  decoration: BoxDecoration(
+                    color: palette.textMuted.withValues(alpha: 0.36),
+                    borderRadius: BorderRadius.circular(RidingRadius.pill),
+                  ),
+                ),
+              ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Pencarian Tujuan (Goal State)',
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(
+                                fontFamily: 'BricolageGrotesque',
+                                fontWeight: FontWeight.w800,
+                              ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Start saat ini: $originLabel',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(
+                                color: palette.statusSuccess,
+                                fontWeight: FontWeight.w700,
+                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Tutup',
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: Icon(Icons.close_rounded, color: palette.textMuted),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Container(
+                decoration: BoxDecoration(
+                  color: palette.cardBg,
+                  borderRadius: BorderRadius.circular(RidingRadius.pill),
+                  border: Border.all(
+                    color: palette.brandPrimary.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: TextField(
+                  controller: _queryController,
+                  autofocus: true,
+                  onChanged: (v) => setState(() => _query = v),
+                  style: Theme.of(context).textTheme.bodyLarge,
+                  decoration: InputDecoration(
+                    hintText:
+                        'Ketik nama tujuan: Pulo Ampel, Ciruas, Anyer, RSUD...',
+                    hintStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: palette.textMuted,
+                    ),
+                    prefixIcon: Icon(
+                      Icons.search_rounded,
+                      color: palette.brandPrimary,
+                    ),
+                    suffixIcon: _query.isNotEmpty
+                        ? IconButton(
+                            onPressed: () {
+                              _queryController.clear();
+                              setState(() => _query = '');
+                            },
+                            icon: Icon(
+                              Icons.close_rounded,
+                              size: 18,
+                              color: palette.textMuted,
+                            ),
+                          )
+                        : null,
+                    border: InputBorder.none,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 13,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Flexible(
+                child: results.isEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 28),
+                        child: Center(
+                          child: Text(
+                            'Tujuan "$_query" tidak ditemukan di Kota & Kab. Serang.',
+                            style: Theme.of(context).textTheme.bodyMedium
+                                ?.copyWith(color: palette.textMuted),
+                          ),
+                        ),
+                      )
+                    : ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: results.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 8),
+                        itemBuilder: (ctx, i) {
+                          final wp = results[i];
+                          final isSelected =
+                              ctrl.selectedWaypoint?.id == wp.id;
+                          final isSaved = ctrl.isWaypointSaved(wp.id);
+                          final distKm = ctrl.straightLineDistanceKm(wp);
+                          return Material(
+                            color: Colors.transparent,
+                            child: InkWell(
+                              onTap: () {
+                                Navigator.of(context).pop();
+                                ctrl.selectWaypoint(wp, focusCamera: true);
+                              },
+                              borderRadius: BorderRadius.circular(16),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: isSelected
+                                      ? palette.brandPrimary.withValues(
+                                          alpha: palette.isDark ? 0.22 : 0.09,
+                                        )
+                                      : palette.cardBg,
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                    color: isSelected
+                                        ? palette.brandPrimary
+                                        : palette.cardBorder.withValues(
+                                            alpha: 0.7,
+                                          ),
+                                  ),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      width: 38,
+                                      height: 38,
+                                      decoration: BoxDecoration(
+                                        color: wp.accentColor.withValues(
+                                          alpha: 0.14,
+                                        ),
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                      child: Icon(
+                                        wp.icon,
+                                        size: 19,
+                                        color: wp.accentColor,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            wp.name,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .titleSmall
+                                                ?.copyWith(
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            wp.district,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .bodySmall
+                                                ?.copyWith(
+                                                  color: palette.textMuted,
+                                                  fontSize: 11.5,
+                                                ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      '~${distKm.toStringAsFixed(1)} km',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodySmall
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w700,
+                                            color: palette.textSecondary,
+                                          ),
+                                    ),
+                                    IconButton(
+                                      tooltip: isSaved
+                                          ? 'Hapus Simpanan'
+                                          : 'Simpan Tujuan',
+                                      onPressed: () {
+                                        final saved = ctrl.toggleSaveWaypoint(
+                                          wp,
+                                        );
+                                        TopToast.show(
+                                          context,
+                                          message: saved
+                                              ? 'Berhasil tersimpan: "${wp.name}"'
+                                              : 'Berhasil terhapus dari simpanan: "${wp.name}"',
+                                          type: saved
+                                              ? TopToastType.success
+                                              : TopToastType.deleted,
+                                        );
+                                      },
+                                      icon: Icon(
+                                        isSaved
+                                            ? Icons.bookmark_rounded
+                                            : Icons.bookmark_border_rounded,
+                                        size: 19,
+                                        color: isSaved
+                                            ? palette.brandPrimary
+                                            : palette.textMuted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

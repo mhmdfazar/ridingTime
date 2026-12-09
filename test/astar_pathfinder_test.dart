@@ -534,6 +534,11 @@ void main() {
 
       expect(session2.completedRidesCount, 1);
       expect(session2.cumulativeDistanceKm, greaterThan(0));
+      // Pastikan posisi rider menetap di tujuan terakhir (UNTIRTA Sindangsari) saat APK dibuka ulang.
+      expect(session2.riderOriginNodeId, targetUntirta.nodeId);
+      expect(session2.phase, RidePhase.arrived);
+      expect(session2.rideProgress.value, 1.0);
+      expect(session2.selectedWaypoint?.nodeId, targetUntirta.nodeId);
       expect(
         session2.history.any(
           (e) =>
@@ -559,6 +564,20 @@ void main() {
         session2.history.any((e) => e.isSameRecord(untirtaEntry)),
         isTrue,
       );
+
+      // Uji hapus multi-select (pilih beberapa riwayat non-Cikande sekaligus).
+      final multiToDelete = session2.history
+          .where((e) => e.waypointId != targetCikande.id)
+          .take(2)
+          .toList();
+      final multiRemoved = session2.deleteHistoryEntries(multiToDelete);
+      expect(multiRemoved, 2);
+      for (final deleted in multiToDelete) {
+        expect(
+          session2.history.any((e) => e.isSameRecord(deleted)),
+          isFalse,
+        );
+      }
 
       final removedNonSaved = session2.clearHistory(keepSaved: true);
       expect(removedNonSaved, greaterThan(0));
