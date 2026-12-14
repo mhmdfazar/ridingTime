@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../controllers/navigation_controller.dart';
 import '../../core/theme/app_theme.dart';
 import '../common/glow_button.dart';
+import 'route_analysis_section.dart';
 
 /// Menampilkan modal penjelasan interaktif aplikasi ridingTime, konsep Start State,
 /// Goal State, rumus A* Haversine `f(n) = g(n) + h(n)`, serta tabel langkah
@@ -88,7 +89,7 @@ class AStarExplanationSheetBody extends StatelessWidget {
 
         final originNode = map.nodeById(originId);
         final goalNode = map.nodeById(goalId);
-        final originName = originNode?.label ?? 'Alun-Alun Kota Serang';
+        final originName = controller.activeOriginLabel;
         final goalName =
             controller.selectedWaypoint?.name ??
             goalNode?.label ??
@@ -164,7 +165,7 @@ class AStarExplanationSheetBody extends StatelessWidget {
                               ),
                             ),
                             Text(
-                              'Peta Geografis Kota Serang & Kabupaten Serang',
+                              'Peta Geografis Pulau Jawa, DKI Jakarta, & Banten',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.bodySmall,
@@ -195,13 +196,12 @@ class AStarExplanationSheetBody extends StatelessWidget {
                   // 1. Fungsi Aplikasi & Peran A*
                   _InfoSectionCard(
                     icon: Icons.two_wheeler_rounded,
-                    title: '1. Fungsi Aplikasi ridingTime & Peta Asli Serang',
+                    title: '1. Fungsi Aplikasi ridingTime & Cakupan Pulau Jawa',
                     child: Text(
                       'ridingTime adalah aplikasi navigasi dan simulasi pengendara motor berbasis '
-                      'Algoritma A* (A-Star) di atas peta geografis asli wilayah Kota Serang dan Kabupaten Serang '
-                      '(menggunakan FlutterMap dengan batas koordinat -6.35 s.d. -5.90 LS dan 105.82 s.d. 106.45 BT). '
-                      'Pergerakan rider tetap berupa simulasi mulus di sepanjang jalur polyline hasil perhitungan A* '
-                      'yang menghindari kemacetan maupun jalan ditutup.',
+                      'Algoritma A* (A-Star) di atas peta geografis asli mencakup seluruh Pulau Jawa, DKI Jakarta, dan Banten. '
+                      'Dilengkapi pencarian lokasi lengkap (kampus, fakultas, jalan, perumahan, fasilitas umum, hingga gunung & laut), '
+                      'opsi Jalan Tikus khusus motor di Peta & Sistem, serta peringatan otomatis dengan jalur titik-titik ala jalan kaki untuk tujuan tanpa akses jalan kendaraan.',
                       style: theme.textTheme.bodyMedium?.copyWith(height: 1.48),
                     ),
                   ),
@@ -269,15 +269,22 @@ class AStarExplanationSheetBody extends StatelessWidget {
                   ),
                   const SizedBox(height: 12),
 
-                  // 3. Contoh Demo Cepat Wilayah Serang
+                  // 2B. Analisis Keputusan Rute: Alasan, Perbandingan Rute, & Kesimpulan
+                  RouteDecisionAnalysisSection(
+                    controller: controller,
+                    isCompact: false,
+                  ),
+                  const SizedBox(height: 12),
+
+                  // 3. Contoh Demo Cepat Wilayah Banten & Pulau Jawa
                   _InfoSectionCard(
                     icon: Icons.explore_rounded,
-                    title: '3. Uji Contoh Rute Nyata Serang ke Goal State',
+                    title: '3. Uji Contoh Rute Nyata Banten & Pulau Jawa',
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Ketuk contoh di bawah untuk mengamati perubahan jalur optimal, Open List, dan node yang dicek dari Alun-Alun Kota Serang:',
+                          'Ketuk contoh di bawah untuk mengamati perubahan jalur optimal, perbandingan alternatif, Open List, dan node yang dicek:',
                           style: theme.textTheme.bodySmall?.copyWith(
                             height: 1.4,
                           ),
@@ -308,6 +315,22 @@ class AStarExplanationSheetBody extends StatelessWidget {
                               active: goalId == 'n_anyer',
                               onTap: () => controller.selectGoalByNodeId(
                                 'n_anyer',
+                                resetStartToCenter: true,
+                              ),
+                            ),
+                            _QuickPresetChip(
+                              label: 'Serang → Jakarta (Monas)',
+                              active: goalId == 'n_jakarta',
+                              onTap: () => controller.selectGoalByNodeId(
+                                'n_jakarta',
+                                resetStartToCenter: true,
+                              ),
+                            ),
+                            _QuickPresetChip(
+                              label: 'Serang → Bandung',
+                              active: goalId == 'n_bandung',
+                              onTap: () => controller.selectGoalByNodeId(
+                                'n_bandung',
                                 resetStartToCenter: true,
                               ),
                             ),

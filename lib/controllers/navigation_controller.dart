@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../engine/astar_pathfinder.dart';
 import '../engine/dynamic_astar_graph.dart';
 import '../engine/map_generator.dart';
+import '../engine/offroad_detector.dart';
 import '../engine/pdf_astar_solver.dart';
 import '../models/astar_result.dart';
 import '../models/ride_state.dart';
@@ -14,6 +17,7 @@ import '../models/road_network.dart';
 import '../models/waypoint.dart';
 import '../services/history_storage.dart';
 import '../services/osrm_route_service.dart';
+import '../services/place_search_service.dart';
 
 /// Pengendali utama navigasi, transisi antar 5 tab tampilan (Beranda, Cari,
 /// Peta A*, Riwayat/Save, Settings), algoritma A* peta Kota & Kab. Serang,
@@ -25,6 +29,7 @@ class NavigationController extends ChangeNotifier {
     PdfAStarSolver? pdfSolver,
     HistoryStorage? storage,
     OsrmRouteService? osrmService,
+    PlaceSearchService? placeSearchService,
     AppViewTab initialTab = AppViewTab.home,
     bool autoSelectInitialRoute = true,
   }) : _mapGenerator = mapGenerator ?? const MapGenerator(),
@@ -33,6 +38,9 @@ class NavigationController extends ChangeNotifier {
        _storage = storage ?? HistoryStorage.platform(),
        _osrmService =
            osrmService ?? OsrmRouteService(enabled: !_isRunningInTest()),
+       _placeSearchService =
+           placeSearchService ??
+           PlaceSearchService(enabled: !_isRunningInTest()),
        _currentTab = initialTab {
     _initializeScenario(seed: 202604, autoSelect: autoSelectInitialRoute);
     _seedInitialHistory();
@@ -48,6 +56,8 @@ class NavigationController extends ChangeNotifier {
   }
 
   static const String _storageKey = 'riding_time_history_payload_v1';
+  static const String _prefOneWayKey = 'riding_time_pref_one_way_mode_v1';
+  static const String _prefJalanTikusKey = 'riding_time_pref_jalan_tikus_v1';
 
   final MapGenerator _mapGenerator;
   final AStarPathfinder _pathfinder;
@@ -56,8 +66,10 @@ class NavigationController extends ChangeNotifier {
   final PdfAStarSolution _pdfSolution;
   final HistoryStorage _storage;
   final OsrmRouteService _osrmService;
+  final PlaceSearchService _placeSearchService;
   late final Future<void> _hydrationFuture;
   bool _userMutatedHistory = false;
+  bool _userMutatedRoutingPrefs = false;
   bool _disposed = false;
 
   /// Selesai saat pemuatan awal riwayat tersimpan dari penyimpanan lokal tuntas.
@@ -78,9 +90,12 @@ class NavigationController extends ChangeNotifier {
   WaypointCategory? _searchCategoryFilter;
   TrafficBadge? _searchTrafficFilter;
 
+  Waypoint? _customOriginWaypoint;
   Waypoint? _customWaypoint;
   Waypoint? _selectedWaypoint;
   AStarResult? _activeResult;
+  int _previewAlternativeIndex = -1;
+  SearchPickTarget? _mapTapPickTarget;
 
   RidePhase _phase = RidePhase.idle;
   ThemeMode _themeMode = ThemeMode.light;
@@ -88,7 +103,12 @@ class NavigationController extends ChangeNotifier {
   SearchSpeed _searchSpeed = SearchSpeed.slow;
   bool _isEditObstaclesMode = false;
   bool _isNoObstaclesMode = false;
+  bool _isOneWayMode = false;
+  bool _isJalanTikusMode = false;
+  bool _savedOneWayMode = false;
+  ObstacleEditTool _obstacleEditTool = ObstacleEditTool.traffic;
   Map<String, RoadTraffic> _savedTrafficSnapshot = const {};
+  Map<String, OneWayDirection> _savedOneWaySnapshot = const {};
   bool _showSearchOverlay = true;
   bool _showFormulaPanel = true;
   bool _notificationsEnabled = true;
@@ -143,7 +163,7 @@ class NavigationController extends ChangeNotifier {
     final originName =
         _map.nodeById(effectiveOriginId)?.label ?? 'Alun-Alun Kota Serang';
     final key =
-        '$effectiveOriginId->$effectiveDestId#$_searchTriggerId#${res?.metrics.weightedCost.toStringAsFixed(2) ?? "none"}#$_isNoObstaclesMode';
+        '$effectiveOriginId->$effectiveDestId#$_searchTriggerId#${res?.metrics.weightedCost.toStringAsFixed(2) ?? "none"}#$_isNoObstaclesMode#$_isOneWayMode#$_isJalanTikusMode#${_map.activeOneWayCount}';
 
     if (_cachedDynamicGraph != null && _cachedGraphKey == key) {
       return _cachedDynamicGraph!;
@@ -157,17 +177,53 @@ class NavigationController extends ChangeNotifier {
       originName: originName,
       destinationName: destName,
       destinationDistrict: destDistrict,
+      allowJalanTikus: _isJalanTikusMode,
     );
     return _cachedDynamicGraph!;
   }
+  PlaceSearchService get placeSearchService => _placeSearchService;
   String get initialOriginNodeId => _initialOriginNodeId;
   String get riderOriginNodeId => _riderOriginNodeId;
   LatLng get riderOriginPosition =>
       _map.nodeById(_riderOriginNodeId)?.position ?? SerangGeoBounds.center;
+  String get activeOriginLabel =>
+      _customOriginWaypoint?.nodeId == _riderOriginNodeId
+      ? _customOriginWaypoint!.name
+      : (_map.nodeById(_riderOriginNodeId)?.label ?? 'Alun-Alun Kota Serang');
+  Waypoint get activeOriginWaypoint {
+    if (_customOriginWaypoint != null &&
+        _customOriginWaypoint!.nodeId == _riderOriginNodeId) {
+      return _customOriginWaypoint!;
+    }
+    for (final wp in _waypoints) {
+      if (wp.nodeId == _riderOriginNodeId) return wp;
+    }
+    final node = _map.nodeById(_riderOriginNodeId);
+    return Waypoint(
+      id: 'wp_origin_$_riderOriginNodeId',
+      name: node?.label ?? 'Alun-Alun Kota Serang',
+      district: node?.district ?? 'Banten · Pulau Jawa',
+      nodeId: _riderOriginNodeId,
+      position: node?.position ?? SerangGeoBounds.center,
+      category: WaypointCategory.hub,
+      trafficBadge: TrafficBadge.lancar,
+      accentColor: const Color(0xFF047857),
+    );
+  }
   List<Waypoint> get waypoints => List.unmodifiable(_waypoints);
+
+  /// Daftar landmark representatif yang tampil secara default di peta agar tampilan
+  /// peta Pulau Jawa tetap bersih, lega, dan tidak penuh pin.
+  List<Waypoint> get mapVisibleWaypoints => _waypoints
+      .where((w) => w.showOnDefaultMap)
+      .toList(growable: false);
+
+  Waypoint? get customOriginWaypoint => _customOriginWaypoint;
   Waypoint? get customWaypoint => _customWaypoint;
   Waypoint? get selectedWaypoint => _selectedWaypoint;
   AStarResult? get activeResult => _activeResult;
+  int get previewAlternativeIndex => _previewAlternativeIndex;
+  SearchPickTarget? get mapTapPickTarget => _mapTapPickTarget;
   AppViewTab get currentTab => _currentTab;
   MapViewMode get mapViewMode => _mapViewMode;
   WaypointCategory? get homeCategoryFilter => _homeCategoryFilter;
@@ -181,6 +237,12 @@ class NavigationController extends ChangeNotifier {
   SearchSpeed get searchSpeed => _searchSpeed;
   bool get isEditObstaclesMode => _isEditObstaclesMode;
   bool get isNoObstaclesMode => _isNoObstaclesMode;
+  bool get isOneWayMode => _isOneWayMode;
+  bool get isJalanTikusMode => _isJalanTikusMode;
+  ObstacleEditTool get obstacleEditTool => _obstacleEditTool;
+  int get activeOneWayEdgeCount => _map.activeOneWayCount;
+  int get activeTrafficObstacleCount => _map.activeTrafficObstacleCount;
+  int get jalanTikusEdgeCount => _map.jalanTikusCount;
   bool get showSearchOverlay => _showSearchOverlay;
   bool get showFormulaPanel => _showFormulaPanel;
   bool get notificationsEnabled => _notificationsEnabled;
@@ -208,9 +270,35 @@ class NavigationController extends ChangeNotifier {
         .toList(growable: false);
   }
 
+  /// Memeriksa kecocokan kata kunci pencarian terhadap [Waypoint], termasuk
+  /// singkatan umum seperti "alun2" -> "alun alun" dan "mos" -> "mall of serang".
+  static bool matchesWaypointQuery(Waypoint wp, String rawQuery) {
+    final trimmed = rawQuery.trim().toLowerCase();
+    if (trimmed.isEmpty) return true;
+
+    String normalize(String text) {
+      return text
+          .toLowerCase()
+          .replaceAll('alun2', 'alun alun')
+          .replaceAll('alun-alun', 'alun alun')
+          .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+    }
+
+    final normQuery = normalize(trimmed);
+    if (normQuery.isEmpty) return true;
+
+    final haystack = normalize(
+      '${wp.name} ${wp.district} ${wp.categoryLabel} ${wp.trafficLabel}',
+    );
+    if (haystack.contains(normQuery)) return true;
+    if (normQuery == 'mos' && haystack.contains('mall of serang')) return true;
+    return false;
+  }
+
   /// Daftar waypoint terfilter untuk halaman Pencarian (Search).
   List<Waypoint> get filteredSearchWaypoints {
-    final q = _searchQuery.trim().toLowerCase();
     return _waypoints.where((wp) {
       if (_searchCategoryFilter != null &&
           wp.category != _searchCategoryFilter) {
@@ -220,11 +308,7 @@ class NavigationController extends ChangeNotifier {
           wp.trafficBadge != _searchTrafficFilter) {
         return false;
       }
-      if (q.isEmpty) return true;
-      return wp.name.toLowerCase().contains(q) ||
-          wp.district.toLowerCase().contains(q) ||
-          wp.categoryLabel.toLowerCase().contains(q) ||
-          wp.trafficLabel.toLowerCase().contains(q);
+      return matchesWaypointQuery(wp, _searchQuery);
     }).toList(growable: false);
   }
 
@@ -400,6 +484,16 @@ class NavigationController extends ChangeNotifier {
     _savedTrafficSnapshot = {
       for (final edge in scenario.map.edges) edge.id: edge.traffic,
     };
+    _savedOneWaySnapshot = {
+      for (final edge in scenario.map.edges) edge.id: edge.oneWay,
+    };
+    _savedOneWayMode = false;
+    _isOneWayMode = false;
+    _isJalanTikusMode = false;
+    _obstacleEditTool = ObstacleEditTool.traffic;
+    _previewAlternativeIndex = -1;
+    _mapTapPickTarget = null;
+    _customOriginWaypoint = null;
     _map = _isNoObstaclesMode
         ? _buildCleanTrafficMap(scenario.map)
         : scenario.map;
@@ -433,7 +527,34 @@ class NavigationController extends ChangeNotifier {
       northEastBound: source.northEastBound,
       nodes: source.nodes,
       edges: [
-        for (final e in source.edges) e.copyWith(traffic: RoadTraffic.lancar),
+        for (final e in source.edges)
+          e.copyWith(
+            traffic: RoadTraffic.lancar,
+            oneWay: OneWayDirection.none,
+          ),
+      ],
+    );
+  }
+
+  RoadNetworkMap _applySerangOneWayMap(
+    RoadNetworkMap source, {
+    required bool enabled,
+    bool preserveCustom = false,
+  }) {
+    return RoadNetworkMap(
+      center: source.center,
+      southWestBound: source.southWestBound,
+      northEastBound: source.northEastBound,
+      nodes: source.nodes,
+      edges: [
+        for (final e in source.edges)
+          e.copyWith(
+            oneWay: enabled
+                ? (e.hasDefaultOneWay
+                      ? e.defaultOneWay
+                      : (preserveCustom ? e.oneWay : OneWayDirection.none))
+                : OneWayDirection.none,
+          ),
       ],
     );
   }
@@ -474,6 +595,7 @@ class NavigationController extends ChangeNotifier {
             trafficBadge: badge,
             accentColor: wp.accentColor,
             isCustomPin: wp.isCustomPin,
+            showOnDefaultMap: wp.showOnDefaultMap,
           );
         })
         .toList(growable: false);
@@ -580,6 +702,9 @@ class NavigationController extends ChangeNotifier {
   void setTab(AppViewTab tab, {bool enableObstacleMode = false}) {
     _currentTab = tab;
     if (enableObstacleMode) {
+      if (_isNoObstaclesMode) {
+        _isNoObstaclesMode = false;
+      }
       _isEditObstaclesMode = true;
       _mapViewMode = MapViewMode.cityMap;
     }
@@ -645,6 +770,7 @@ class NavigationController extends ChangeNotifier {
 
   Future<void> _loadPersistedHistory() async {
     unawaited(_hydratePersistedOsrmCache());
+    await _loadRoutingPreferences();
     try {
       final raw = await _storage.read(_storageKey);
       if (_disposed || _userMutatedHistory || raw == null || raw.isEmpty) {
@@ -704,6 +830,63 @@ class NavigationController extends ChangeNotifier {
         _themeMode = ThemeMode.light;
       }
 
+      final savedSearchSpd = decoded['searchSpeed']?.toString();
+      for (final spd in SearchSpeed.values) {
+        if (spd.name == savedSearchSpd) _searchSpeed = spd;
+      }
+      final savedSimSpd = decoded['simulationSpeed']?.toString();
+      for (final spd in SimulationSpeed.values) {
+        if (spd.name == savedSimSpd) _simulationSpeed = spd;
+      }
+      if (decoded['showFormulaPanel'] is bool) {
+        _showFormulaPanel = decoded['showFormulaPanel'] as bool;
+      }
+      if (decoded['showSearchOverlay'] is bool) {
+        _showSearchOverlay = decoded['showSearchOverlay'] as bool;
+      }
+      if (decoded['notificationsEnabled'] is bool) {
+        _notificationsEnabled = decoded['notificationsEnabled'] as bool;
+      }
+      if (decoded['isFollowingRider'] is bool) {
+        _isFollowingRider = decoded['isFollowingRider'] as bool;
+      }
+
+      // Pulihkan waypoint kustom hasil pencarian / ketukan peta (mis. FIKES UNIBA, UNPAM, dll.)
+      final rawCustomOrigin = decoded['customOriginWaypoint'];
+      if (rawCustomOrigin is Map) {
+        final restored = _waypointFromJson(
+          rawCustomOrigin.map((k, v) => MapEntry(k.toString(), v)),
+        );
+        if (restored != null) {
+          _customOriginWaypoint = restored;
+          if (_map.nodeById(restored.nodeId) == null) {
+            _injectDynamicNode(
+              nodeId: restored.nodeId,
+              position: restored.position,
+              label: restored.name,
+              district: restored.district,
+            );
+          }
+        }
+      }
+      final rawCustomGoal = decoded['customWaypoint'];
+      if (rawCustomGoal is Map) {
+        final restored = _waypointFromJson(
+          rawCustomGoal.map((k, v) => MapEntry(k.toString(), v)),
+        );
+        if (restored != null) {
+          _customWaypoint = restored;
+          if (_map.nodeById(restored.nodeId) == null) {
+            _injectDynamicNode(
+              nodeId: restored.nodeId,
+              position: restored.position,
+              label: restored.name,
+              district: restored.district,
+            );
+          }
+        }
+      }
+
       // Pulihkan posisi terakhir pengendara & status tiba di Goal State agar saat APK
       // ditutup/dibuka kembali, pengendara tetap menetap di tujuan terakhir (tidak reset ke Alun-Alun).
       final savedOriginId = decoded['riderOriginNodeId']?.toString();
@@ -717,6 +900,16 @@ class NavigationController extends ChangeNotifier {
       }
 
       Waypoint? findSavedWaypoint(String? wpId, String? nodeId) {
+        if (_customWaypoint != null &&
+            ((wpId != null && _customWaypoint!.id == wpId) ||
+                (nodeId != null && _customWaypoint!.nodeId == nodeId))) {
+          return _customWaypoint;
+        }
+        if (_customOriginWaypoint != null &&
+            ((wpId != null && _customOriginWaypoint!.id == wpId) ||
+                (nodeId != null && _customOriginWaypoint!.nodeId == nodeId))) {
+          return _customOriginWaypoint;
+        }
         for (final wp in _waypoints) {
           if ((wpId != null && wp.id == wpId) ||
               (nodeId != null && wp.nodeId == nodeId)) {
@@ -757,6 +950,7 @@ class NavigationController extends ChangeNotifier {
           map: _map,
           originNodeId: savedRouteOriginId,
           destinationNodeId: savedRouteDestId,
+          allowJalanTikus: _isJalanTikusMode,
         );
         _phase = RidePhase.arrived;
         searchProgress.value = 1.0;
@@ -776,6 +970,7 @@ class NavigationController extends ChangeNotifier {
             map: _map,
             originNodeId: _riderOriginNodeId,
             destinationNodeId: targetWp.nodeId,
+            allowJalanTikus: _isJalanTikusMode,
           );
           _phase = (_activeResult?.found ?? false)
               ? RidePhase.routeReady
@@ -805,6 +1000,99 @@ class NavigationController extends ChangeNotifier {
     }
   }
 
+  Future<void> _loadRoutingPreferences() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_disposed || _userMutatedRoutingPrefs) return;
+      final savedOneWay = prefs.getBool(_prefOneWayKey);
+      final savedJalanTikus = prefs.getBool(_prefJalanTikusKey);
+      bool changed = false;
+      if (savedOneWay != null && savedOneWay != _isOneWayMode) {
+        _isOneWayMode = savedOneWay;
+        _map = _applySerangOneWayMap(
+          _map,
+          enabled: savedOneWay,
+          preserveCustom: true,
+        );
+        changed = true;
+      }
+      if (savedJalanTikus != null && savedJalanTikus != _isJalanTikusMode) {
+        _isJalanTikusMode = savedJalanTikus;
+        changed = true;
+      }
+      if (changed && !_disposed) {
+        _cachedDynamicGraph = null;
+        _cachedGraphKey = null;
+        if (_selectedWaypoint != null && _phase != RidePhase.riding) {
+          _activeResult = _pathfinder.findPath(
+            map: _map,
+            originNodeId: _riderOriginNodeId,
+            destinationNodeId: _selectedWaypoint!.nodeId,
+            allowJalanTikus: _isJalanTikusMode,
+          );
+        }
+        notifyListeners();
+      }
+    } catch (_) {
+      // Abaikan bila SharedPreferences tidak tersedia pada lingkungan pengujian.
+    }
+  }
+
+  Future<void> _persistRoutingPreferences() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefOneWayKey, _isOneWayMode);
+      await prefs.setBool(_prefJalanTikusKey, _isJalanTikusMode);
+    } catch (_) {
+      // Abaikan kegagalan I/O preferensi lokal.
+    }
+  }
+
+  static Map<String, dynamic> _waypointToJson(Waypoint wp) {
+    return <String, dynamic>{
+      'id': wp.id,
+      'name': wp.name,
+      'district': wp.district,
+      'nodeId': wp.nodeId,
+      'lat': wp.position.latitude,
+      'lng': wp.position.longitude,
+      'category': wp.category.name,
+      'accentColor': wp.accentColor.toARGB32(),
+      'isCustomPin': wp.isCustomPin,
+    };
+  }
+
+  static Waypoint? _waypointFromJson(Map<String, dynamic> json) {
+    final id = json['id']?.toString();
+    final name = json['name']?.toString();
+    final nodeId = json['nodeId']?.toString();
+    final lat = (json['lat'] as num?)?.toDouble();
+    final lng = (json['lng'] as num?)?.toDouble();
+    if (id == null || name == null || nodeId == null || lat == null || lng == null) {
+      return null;
+    }
+    final pos = LatLng(lat, lng);
+    if (!SerangGeoBounds.isValidJavaCoord(pos)) return null;
+    final catName = json['category']?.toString();
+    final cat = WaypointCategory.values.firstWhere(
+      (c) => c.name == catName,
+      orElse: () => WaypointCategory.custom,
+    );
+    final colorVal = (json['accentColor'] as num?)?.toInt() ?? 0xFF014BAA;
+    return Waypoint(
+      id: id,
+      name: name,
+      district: json['district']?.toString() ?? 'Pulau Jawa',
+      nodeId: nodeId,
+      position: pos,
+      category: cat,
+      trafficBadge: TrafficBadge.lancar,
+      accentColor: Color(colorVal),
+      isCustomPin: json['isCustomPin'] == true,
+      showOnDefaultMap: false,
+    );
+  }
+
   Future<void> _persistHistory() async {
     try {
       final payload = <String, dynamic>{
@@ -818,6 +1106,18 @@ class NavigationController extends ChangeNotifier {
         'lastRouteDestinationNodeId': _activeResult?.destinationNodeId,
         'lastPhase': _phase.name,
         'themeMode': _themeMode.name,
+        'searchSpeed': _searchSpeed.name,
+        'simulationSpeed': _simulationSpeed.name,
+        'showFormulaPanel': _showFormulaPanel,
+        'showSearchOverlay': _showSearchOverlay,
+        'notificationsEnabled': _notificationsEnabled,
+        'isFollowingRider': _isFollowingRider,
+        'isOneWayMode': _isOneWayMode,
+        'isJalanTikusMode': _isJalanTikusMode,
+        if (_customOriginWaypoint != null)
+          'customOriginWaypoint': _waypointToJson(_customOriginWaypoint!),
+        if (_customWaypoint != null)
+          'customWaypoint': _waypointToJson(_customWaypoint!),
         'savedWaypointIds': _savedWaypointIds.toList(growable: false),
         'history': [for (final entry in _history) entry.toJson()],
       };
@@ -1016,13 +1316,28 @@ class NavigationController extends ChangeNotifier {
   /// Mengembalikan posisi pengendara ke Alun-Alun Kota Serang dan membersihkan hambatan jalan.
   void resetToHub() {
     _riderOriginNodeId = _initialOriginNodeId;
+    _customOriginWaypoint = null;
+    _previewAlternativeIndex = -1;
+    _mapTapPickTarget = null;
     _isFollowingRider = true;
     _isEditObstaclesMode = false;
+    _isNoObstaclesMode = false;
     _map = _buildCleanTrafficMap(_map);
+    if (_isOneWayMode) {
+      _map = _applySerangOneWayMap(_map, enabled: true);
+    }
     _waypoints = _recomputeWaypointBadges(_waypoints, _map);
     _cachedDynamicGraph = null;
     _cachedGraphKey = null;
     rideProgress.value = 0.0;
+    if (_selectedWaypoint != null &&
+        _selectedWaypoint!.nodeId == _initialOriginNodeId &&
+        _waypoints.isNotEmpty) {
+      _selectedWaypoint = _waypoints.firstWhere(
+        (w) => w.nodeId != _initialOriginNodeId,
+        orElse: () => _waypoints.first,
+      );
+    }
     if (_selectedWaypoint != null) {
       _runSearchTo(_selectedWaypoint!, focusCamera: true);
     } else {
@@ -1069,6 +1384,7 @@ class NavigationController extends ChangeNotifier {
   void setSimulationSpeed(SimulationSpeed speed) {
     if (_simulationSpeed == speed) return;
     _simulationSpeed = speed;
+    unawaited(_persistHistory());
     notifyListeners();
   }
 
@@ -1076,15 +1392,104 @@ class NavigationController extends ChangeNotifier {
   void setSearchSpeed(SearchSpeed speed) {
     if (_searchSpeed == speed) return;
     _searchSpeed = speed;
+    unawaited(_persistHistory());
     notifyListeners();
   }
 
-  /// Mengaktifkan atau menonaktifkan mode ubah hambatan ruas garis jalan.
+  /// Memilih indeks rute pembanding untuk dipratinjau garisnya di atas peta.
+  void selectPreviewAlternative(int index) {
+    final next = _previewAlternativeIndex == index ? -1 : index;
+    if (_previewAlternativeIndex == next) return;
+    _previewAlternativeIndex = next;
+    notifyListeners();
+  }
+
+  /// Mengaktifkan mode pilih titik langsung pada peta untuk Start State atau Goal State.
+  void setMapTapPickTarget(SearchPickTarget? target) {
+    if (_mapTapPickTarget == target) return;
+    _mapTapPickTarget = target;
+    if (target != null) {
+      _isEditObstaclesMode = false;
+      _mapViewMode = MapViewMode.cityMap;
+      _currentTab = AppViewTab.mapDashboard;
+    }
+    notifyListeners();
+  }
+
+  /// Mengubah alat pengeditan saat Mode Edit Hambatan Jalan aktif (Macet/Tutup vs Edit 1 Arah).
+  void setObstacleEditTool(ObstacleEditTool tool) {
+    if (_obstacleEditTool == tool) return;
+    _obstacleEditTool = tool;
+    notifyListeners();
+  }
+
+  /// Mengaktifkan atau menonaktifkan Mode 1 Arah (One-Way Routing) secara permanen via SharedPreferences.
+  void toggleOneWayMode() {
+    setOneWayMode(!_isOneWayMode);
+  }
+
+  /// Mengatur Mode 1 Arah (One-Way Routing) secara langsung dan menyimpannya ke SharedPreferences.
+  void setOneWayMode(bool enabled) {
+    _userMutatedRoutingPrefs = true;
+    if (_isOneWayMode == enabled && (!enabled || _map.activeOneWayCount > 0)) {
+      unawaited(_persistRoutingPreferences());
+      return;
+    }
+    if (enabled && _isNoObstaclesMode) {
+      _isNoObstaclesMode = false;
+    }
+    _isOneWayMode = enabled;
+    _map = _applySerangOneWayMap(_map, enabled: enabled, preserveCustom: true);
+    _cachedDynamicGraph = null;
+    _cachedGraphKey = null;
+    unawaited(_persistRoutingPreferences());
+
+    if (_selectedWaypoint != null && _phase != RidePhase.riding) {
+      if (_phase == RidePhase.arrived && _activeResult != null) {
+        _riderOriginNodeId = _activeResult!.originNodeId;
+      }
+      _runSearchTo(_selectedWaypoint!);
+    } else {
+      notifyListeners();
+    }
+  }
+
+  /// Mengaktifkan atau menonaktifkan opsi **Jalan Tikus (Rute Alternatif Khusus Motor)**
+  /// secara permanen via SharedPreferences dan langsung menghitung ulang A*.
+  void toggleJalanTikusMode() {
+    setJalanTikusMode(!_isJalanTikusMode);
+  }
+
+  void setJalanTikusMode(bool enabled) {
+    _userMutatedRoutingPrefs = true;
+    if (_isJalanTikusMode == enabled) {
+      unawaited(_persistRoutingPreferences());
+      return;
+    }
+    _isJalanTikusMode = enabled;
+    _cachedDynamicGraph = null;
+    _cachedGraphKey = null;
+    unawaited(_persistRoutingPreferences());
+
+    if (_selectedWaypoint != null && _phase != RidePhase.riding) {
+      if (_phase == RidePhase.arrived && _activeResult != null) {
+        _riderOriginNodeId = _activeResult!.originNodeId;
+      }
+      _runSearchTo(_selectedWaypoint!);
+    } else {
+      notifyListeners();
+    }
+  }
+
+  /// Mengaktifkan atau menonaktifkan mode ubah hambatan ruas garis jalan di peta.
   void toggleEditObstaclesMode() {
     if (!_isEditObstaclesMode && _isNoObstaclesMode) {
       setNoObstaclesMode(false);
     }
     _isEditObstaclesMode = !_isEditObstaclesMode;
+    if (_isEditObstaclesMode) {
+      _mapTapPickTarget = null;
+    }
     notifyListeners();
   }
 
@@ -1093,8 +1498,8 @@ class NavigationController extends ChangeNotifier {
     setNoObstaclesMode(!_isNoObstaclesMode);
   }
 
-  /// Mengatur mode bersih (clean): bila true, seluruh macet dan blokade dihapus
-  /// sehingga semua ruas jalan bersih lancar; bila false, kondisi lalu lintas dipulihkan.
+  /// Mengatur mode bersih (clean): bila true, seluruh macet, blokade, dan aturan 1 arah
+  /// dihapus sehingga semua ruas jalan bersih 2 arah lancar; bila false, kondisi sebelumnya dipulihkan.
   void setNoObstaclesMode(bool clean) {
     if (_isNoObstaclesMode == clean) return;
     _isNoObstaclesMode = clean;
@@ -1103,9 +1508,15 @@ class NavigationController extends ChangeNotifier {
       _savedTrafficSnapshot = {
         for (final edge in _map.edges) edge.id: edge.traffic,
       };
+      _savedOneWaySnapshot = {
+        for (final edge in _map.edges) edge.id: edge.oneWay,
+      };
+      _savedOneWayMode = _isOneWayMode;
       _isEditObstaclesMode = false;
+      _isOneWayMode = false;
       _map = _buildCleanTrafficMap(_map);
     } else {
+      _isOneWayMode = _savedOneWayMode;
       _map = RoadNetworkMap(
         center: _map.center,
         southWestBound: _map.southWestBound,
@@ -1115,6 +1526,7 @@ class NavigationController extends ChangeNotifier {
           for (final e in _map.edges)
             e.copyWith(
               traffic: _savedTrafficSnapshot[e.id] ?? RoadTraffic.lancar,
+              oneWay: _savedOneWaySnapshot[e.id] ?? OneWayDirection.none,
             ),
         ],
       );
@@ -1137,12 +1549,14 @@ class NavigationController extends ChangeNotifier {
   /// Menampilkan atau menyembunyikan visualisasi cabang evaluasi A*.
   void toggleSearchOverlay() {
     _showSearchOverlay = !_showSearchOverlay;
+    unawaited(_persistHistory());
     notifyListeners();
   }
 
   /// Menampilkan atau menyembunyikan panel rumus penyelesaian A*.
   void toggleFormulaPanel() {
     _showFormulaPanel = !_showFormulaPanel;
+    unawaited(_persistHistory());
     notifyListeners();
   }
 
@@ -1150,12 +1564,178 @@ class NavigationController extends ChangeNotifier {
   void setNotificationsEnabled(bool enabled) {
     if (_notificationsEnabled == enabled) return;
     _notificationsEnabled = enabled;
+    unawaited(_persistHistory());
     notifyListeners();
+  }
+
+  /// Mengatur titik awal (**Start State**) secara bebas oleh pengguna.
+  void setOriginWaypoint(
+    Waypoint origin, {
+    bool focusCamera = true,
+    bool openMap = false,
+  }) {
+    if (_map.nodeById(origin.nodeId) == null) {
+      _injectDynamicNode(
+        nodeId: origin.nodeId,
+        position: origin.position,
+        label: origin.name,
+        district: origin.district,
+      );
+    }
+    _riderOriginNodeId = origin.nodeId;
+    _customOriginWaypoint = origin;
+    _previewAlternativeIndex = -1;
+    _mapTapPickTarget = null;
+    if (openMap) {
+      _mapViewMode = MapViewMode.cityMap;
+      _currentTab = AppViewTab.mapDashboard;
+    }
+    if (focusCamera) {
+      _isFollowingRider = true;
+    }
+    if (_selectedWaypoint != null) {
+      _runSearchTo(_selectedWaypoint!, focusCamera: focusCamera);
+    } else {
+      _cameraFocusNonce++;
+      notifyListeners();
+    }
+    unawaited(_persistHistory());
+  }
+
+  /// Menukar langsung posisi **Start State ↔ Goal State** dalam sekali klik.
+  void swapOriginAndDestination() {
+    final currentDest = _selectedWaypoint;
+    if (currentDest == null) return;
+    final previousOrigin = activeOriginWaypoint;
+    if (previousOrigin.nodeId == currentDest.nodeId) return;
+
+    _riderOriginNodeId = currentDest.nodeId;
+    _customOriginWaypoint = currentDest;
+    _selectedWaypoint = previousOrigin;
+    if (previousOrigin.isCustomPin) {
+      _customWaypoint = previousOrigin;
+    } else {
+      _customWaypoint = null;
+    }
+    _previewAlternativeIndex = -1;
+    _isFollowingRider = true;
+    _runSearchTo(previousOrigin, focusCamera: true);
+    unawaited(_persistHistory());
+  }
+
+  /// Menetapkan hasil pencarian real-time (Photon/Nominatim) sebagai **Start State**.
+  void setCustomPlaceAsOrigin(
+    PlaceSearchResult place, {
+    bool openMap = true,
+  }) {
+    final nodeId = _ensurePlaceNodeInGraph(place);
+    final wp = place.toWaypoint(nodeId: nodeId);
+    setOriginWaypoint(wp, focusCamera: true, openMap: openMap);
+  }
+
+  /// Menetapkan hasil pencarian real-time (Photon/Nominatim) sebagai **Goal State**.
+  void setCustomPlaceAsDestination(
+    PlaceSearchResult place, {
+    bool openMap = true,
+  }) {
+    final nodeId = _ensurePlaceNodeInGraph(place);
+    final wp = place.toWaypoint(nodeId: nodeId);
+    _customWaypoint = wp;
+    if (openMap) {
+      openWaypointInMap(wp);
+    } else {
+      selectWaypoint(wp, focusCamera: true);
+    }
+    unawaited(_persistHistory());
+  }
+
+  String _ensurePlaceNodeInGraph(PlaceSearchResult place) {
+    // Jika sangat dekat (< 80 m) dengan simpul graf eksisting, sambungkan via simpul dinamis
+    // tetap memakai koordinat asli agar pin muncul tepat di lokasi yang dicari pengguna.
+    final safeId =
+        'n_dyn_${place.id.replaceAll(RegExp(r'[^a-zA-Z0-9_]'), '_')}';
+    _injectDynamicNode(
+      nodeId: safeId,
+      position: place.position,
+      label: place.name,
+      district: place.subtitle,
+    );
+    return safeId;
+  }
+
+  /// Menyisipkan simpul lokasi dinamis ke dalam graf jalan Pulau Jawa dan menghubungkannya
+  /// ke 2 simpul jaringan terdekat (plus 1 konektor Jalan Tikus jika dekat permukiman)
+  /// agar A* langsung dapat mengevaluasi `g(n)`, `h(n)`, dan `f(n)` secara instan.
+  void _injectDynamicNode({
+    required String nodeId,
+    required LatLng position,
+    required String label,
+    required String district,
+  }) {
+    if (!SerangGeoBounds.isValidJavaCoord(position)) return;
+
+    final existing = _map.nodeById(nodeId);
+    if (existing != null && _map.edgesFrom(nodeId).isNotEmpty) return;
+
+    final nearest = <(RoadNode node, double distKm)>[];
+    for (final n in _map.nodes) {
+      if (n.id == nodeId) continue;
+      if (!SerangGeoBounds.isValidJavaCoord(n.position)) continue;
+      final d = haversineDistanceKm(position, n.position);
+      nearest.add((n, d));
+    }
+    nearest.sort((a, b) => a.$2.compareTo(b.$2));
+
+    final anchors = nearest.take(math.min(3, nearest.length)).toList();
+    final newNode = RoadNode(
+      id: nodeId,
+      position: position,
+      label: label,
+      district: district,
+      isMajorIntersection: true,
+    );
+
+    final newEdges = <RoadEdge>[];
+    for (int i = 0; i < anchors.length; i++) {
+      final anchor = anchors[i].$1;
+      final dKm = anchors[i].$2;
+      final mid = lerpLatLng(position, anchor.position, 0.5);
+      final geom = <LatLng>[position, mid, anchor.position];
+      newEdges.add(
+        RoadEdge(
+          id: 'e_dyn_conn_${nodeId}_${anchor.id}',
+          fromNodeId: nodeId,
+          toNodeId: anchor.id,
+          roadClass: dKm <= 2.5 ? RoadClass.street : RoadClass.arterial,
+          traffic: RoadTraffic.lancar,
+          geometry: geom,
+          roadName: 'Akses menuju $label',
+          isOsrmSnapped: false,
+        ),
+      );
+    }
+
+    _map = _map.withAppendedGraph(
+      extraNodes: [newNode],
+      extraEdges: newEdges,
+    );
+    _cachedDynamicGraph = null;
+    _cachedGraphKey = null;
   }
 
   /// Memilih waypoint dan langsung menjalankan pencarian rute A*.
   void selectWaypoint(Waypoint waypoint, {bool focusCamera = false}) {
+    if (_map.nodeById(waypoint.nodeId) == null) {
+      _injectDynamicNode(
+        nodeId: waypoint.nodeId,
+        position: waypoint.position,
+        label: waypoint.name,
+        district: waypoint.district,
+      );
+    }
     _selectedWaypoint = waypoint;
+    _previewAlternativeIndex = -1;
+    _mapTapPickTarget = null;
     if (!waypoint.isCustomPin) {
       _customWaypoint = null;
     }
@@ -1194,9 +1774,79 @@ class NavigationController extends ChangeNotifier {
     }
   }
 
-  /// Menangani sentuhan/ketukan di koordinat geografis [LatLng] pada peta Serang.
+  /// Memilih pasangan Start State & Goal State tertentu (misal demo Mall of Serang -> Alun-Alun 1 Arah).
+  void selectPresetRoute(
+    String originNodeId,
+    String destinationNodeId, {
+    bool enableOneWay = false,
+    bool openMap = false,
+  }) {
+    if (_map.nodeById(originNodeId) != null) {
+      _riderOriginNodeId = originNodeId;
+    }
+    if (enableOneWay) {
+      _isNoObstaclesMode = false;
+      _isOneWayMode = true;
+      _map = _applySerangOneWayMap(_map, enabled: true, preserveCustom: true);
+      _cachedDynamicGraph = null;
+      _cachedGraphKey = null;
+    }
+    if (openMap) {
+      _mapViewMode = MapViewMode.cityMap;
+      _currentTab = AppViewTab.mapDashboard;
+    }
+    selectGoalByNodeId(destinationNodeId);
+  }
+
+  /// Menangani sentuhan/ketukan di koordinat geografis [LatLng] pada peta Pulau Jawa.
   void handleMapTap(LatLng tapPos) {
     if (!SerangGeoBounds.contains(tapPos)) return;
+
+    final tapOffRoad = OffRoadAreaDetector.detect(tapPos);
+
+    // Jika sedang memilih Start State atau Goal State secara bebas lewat ketukan peta:
+    if (_mapTapPickTarget != null) {
+      final targetMode = _mapTapPickTarget!;
+      _mapTapPickTarget = null;
+      final nearestNode = tapOffRoad.isOffRoad
+          ? null
+          : _findNearestNodeWithin(tapPos, maxKm: 0.28);
+      final pickedWp = nearestNode != null
+          ? Waypoint(
+              id: 'wp_pick_${nearestNode.id}',
+              name: nearestNode.label ?? 'Titik Peta',
+              district: nearestNode.district ?? 'Titik Pilihan Peta',
+              nodeId: nearestNode.id,
+              position: nearestNode.position,
+              category: WaypointCategory.custom,
+              trafficBadge: TrafficBadge.lancar,
+              accentColor: const Color(0xFF014BAA),
+              isCustomPin: true,
+            )
+          : Waypoint(
+              id: 'wp_pick_${tapPos.latitude.toStringAsFixed(4)}_${tapPos.longitude.toStringAsFixed(4)}',
+              name: tapOffRoad.isOffRoad && tapOffRoad.reasonLabel != null
+                  ? '${tapOffRoad.reasonLabel} (${tapPos.latitude.toStringAsFixed(3)}, ${tapPos.longitude.toStringAsFixed(3)})'
+                  : 'Titik Peta (${tapPos.latitude.toStringAsFixed(3)}, ${tapPos.longitude.toStringAsFixed(3)})',
+              district: tapOffRoad.isOffRoad
+                  ? 'Area Tanpa Jalur Motor'
+                  : 'Pulau Jawa · Titik Pilihan Peta',
+              nodeId:
+                  'n_pick_${(tapPos.latitude * 10000).round().abs()}_${(tapPos.longitude * 10000).round().abs()}',
+              position: tapPos,
+              category: WaypointCategory.custom,
+              trafficBadge: TrafficBadge.lancar,
+              accentColor: const Color(0xFF014BAA),
+              isCustomPin: true,
+            );
+      if (targetMode == SearchPickTarget.origin) {
+        setOriginWaypoint(pickedWp, focusCamera: true);
+      } else {
+        _customWaypoint = pickedWp;
+        selectWaypoint(pickedWp, focusCamera: true);
+      }
+      return;
+    }
 
     if (_isEditObstaclesMode) {
       RoadEdge? hitEdge;
@@ -1209,54 +1859,85 @@ class NavigationController extends ChangeNotifier {
         }
       }
       if (hitEdge != null) {
-        _cycleEdgeTraffic(hitEdge);
+        if (_obstacleEditTool == ObstacleEditTool.oneWay) {
+          _cycleEdgeOneWay(hitEdge);
+        } else {
+          _cycleEdgeTraffic(hitEdge);
+        }
         return;
       }
     }
 
-    Waypoint? hitWaypoint;
-    double bestWpKm = 1.65;
-    for (final wp in _waypoints) {
-      final d = haversineDistanceKm(tapPos, wp.position);
-      if (d <= bestWpKm) {
-        bestWpKm = d;
-        hitWaypoint = wp;
+    if (!tapOffRoad.isOffRoad) {
+      Waypoint? hitWaypoint;
+      double bestWpKm = 1.15;
+      for (final wp in mapVisibleWaypoints) {
+        final d = haversineDistanceKm(tapPos, wp.position);
+        if (d <= bestWpKm) {
+          bestWpKm = d;
+          hitWaypoint = wp;
+        }
+      }
+      if (hitWaypoint != null) {
+        selectWaypoint(hitWaypoint);
+        return;
+      }
+
+      final hitNode = _findNearestNodeWithin(tapPos, maxKm: 0.25);
+      if (hitNode != null && hitNode.id != _riderOriginNodeId) {
+        final nodeLabel =
+            hitNode.label ??
+            'Simpul (${hitNode.position.latitude.toStringAsFixed(3)}, ${hitNode.position.longitude.toStringAsFixed(3)})';
+        final custom = Waypoint(
+          id: 'wp_custom_${hitNode.id}',
+          name: nodeLabel,
+          district: hitNode.district ?? 'Lokasi Pilihan Peta',
+          nodeId: hitNode.id,
+          position: hitNode.position,
+          category: WaypointCategory.custom,
+          trafficBadge: TrafficBadge.lancar,
+          accentColor: const Color(0xFF014BAA),
+          isCustomPin: true,
+        );
+        _customWaypoint = custom;
+        selectWaypoint(custom);
+        return;
       }
     }
-    if (hitWaypoint != null) {
-      selectWaypoint(hitWaypoint);
-      return;
-    }
 
-    RoadNode? hitNode;
-    double bestNodeKm = 2.6;
+    // Bebas ketuk titik mana saja di peta (termasuk laut/gunung untuk peringatan tanpa jalur)!
+    final freeNodeId =
+        'n_tap_${(tapPos.latitude * 10000).round().abs()}_${(tapPos.longitude * 10000).round().abs()}';
+    final freeCustom = Waypoint(
+      id: 'wp_$freeNodeId',
+      name: tapOffRoad.isOffRoad && tapOffRoad.reasonLabel != null
+          ? '${tapOffRoad.reasonLabel} (${tapPos.latitude.toStringAsFixed(3)}, ${tapPos.longitude.toStringAsFixed(3)})'
+          : 'Lokasi (${tapPos.latitude.toStringAsFixed(3)}, ${tapPos.longitude.toStringAsFixed(3)})',
+      district: tapOffRoad.isOffRoad
+          ? 'Area Tanpa Jalur Motor'
+          : 'Pulau Jawa · Titik Peta',
+      nodeId: freeNodeId,
+      position: tapPos,
+      category: WaypointCategory.custom,
+      trafficBadge: TrafficBadge.lancar,
+      accentColor: const Color(0xFF014BAA),
+      isCustomPin: true,
+    );
+    _customWaypoint = freeCustom;
+    selectWaypoint(freeCustom);
+  }
+
+  RoadNode? _findNearestNodeWithin(LatLng tapPos, {required double maxKm}) {
+    RoadNode? best;
+    double bestKm = maxKm;
     for (final node in _map.nodes) {
-      if (node.id == _riderOriginNodeId) continue;
       final d = haversineDistanceKm(tapPos, node.position);
-      if (d <= bestNodeKm) {
-        bestNodeKm = d;
-        hitNode = node;
+      if (d <= bestKm) {
+        bestKm = d;
+        best = node;
       }
     }
-
-    if (hitNode != null) {
-      final nodeLabel =
-          hitNode.label ??
-          'Simpul (${hitNode.position.latitude.toStringAsFixed(3)}, ${hitNode.position.longitude.toStringAsFixed(3)})';
-      final custom = Waypoint(
-        id: 'wp_custom_${hitNode.id}',
-        name: nodeLabel,
-        district: hitNode.district ?? 'Goal State Kustom Serang',
-        nodeId: hitNode.id,
-        position: hitNode.position,
-        category: WaypointCategory.custom,
-        trafficBadge: TrafficBadge.sedang,
-        accentColor: const Color(0xFF014BAA),
-        isCustomPin: true,
-      );
-      _customWaypoint = custom;
-      selectWaypoint(custom);
-    }
+    return best;
   }
 
   void _cycleEdgeTraffic(RoadEdge edge) {
@@ -1274,6 +1955,41 @@ class NavigationController extends ChangeNotifier {
     _cachedDynamicGraph = null;
     _cachedGraphKey = null;
     if (_selectedWaypoint != null) {
+      if (_phase == RidePhase.arrived && _activeResult != null) {
+        _riderOriginNodeId = _activeResult!.originNodeId;
+      }
+      _runSearchTo(_selectedWaypoint!);
+    } else {
+      notifyListeners();
+    }
+  }
+
+  void _cycleEdgeOneWay(RoadEdge edge) {
+    if (_phase == RidePhase.riding) return;
+
+    final OneWayDirection nextOneWay;
+    if (edge.defaultOneWay == OneWayDirection.reverse) {
+      nextOneWay = switch (edge.oneWay) {
+        OneWayDirection.none => OneWayDirection.reverse,
+        OneWayDirection.reverse => OneWayDirection.forward,
+        OneWayDirection.forward => OneWayDirection.none,
+      };
+    } else {
+      nextOneWay = switch (edge.oneWay) {
+        OneWayDirection.none => OneWayDirection.forward,
+        OneWayDirection.forward => OneWayDirection.reverse,
+        OneWayDirection.reverse => OneWayDirection.none,
+      };
+    }
+
+    _map = _map.withUpdatedEdge(edge.copyWith(oneWay: nextOneWay));
+    _isOneWayMode = _map.activeOneWayCount > 0;
+    _cachedDynamicGraph = null;
+    _cachedGraphKey = null;
+    if (_selectedWaypoint != null) {
+      if (_phase == RidePhase.arrived && _activeResult != null) {
+        _riderOriginNodeId = _activeResult!.originNodeId;
+      }
       _runSearchTo(_selectedWaypoint!);
     } else {
       notifyListeners();
@@ -1298,13 +2014,130 @@ class NavigationController extends ChangeNotifier {
     rideProgress.value = 0.0;
     searchProgress.value = 0.0;
 
-    final result = _pathfinder.findPath(
+    final originPos = riderOriginPosition;
+    final destOffRoad = OffRoadAreaDetector.detect(
+      target.position,
+      label: target.name,
+    );
+    final originOffRoad = OffRoadAreaDetector.detect(
+      originPos,
+      label: activeOriginLabel,
+    );
+
+    // Jika rute sudah punya segmen OSRM/OSM asli yang menghubungkan origin -> target,
+    // prioritaskan evaluasi hanya di atas ruas asli agar tidak melenceng keluar jalur.
+    AStarResult result = _pathfinder.findPath(
       map: _map,
       originNodeId: _riderOriginNodeId,
       destinationNodeId: target.nodeId,
+      allowJalanTikus: _isJalanTikusMode,
+      excludeUnsnappedApprox: true,
     );
+    if (!result.found) {
+      result = _pathfinder.findPath(
+        map: _map,
+        originNodeId: _riderOriginNodeId,
+        destinationNodeId: target.nodeId,
+        allowJalanTikus: _isJalanTikusMode,
+        excludeUnsnappedApprox: false,
+      );
+    }
+
+    final usesApproxEdge =
+        result.found &&
+        result.edgePath.any(
+          (id) => !(_map.edgeById(id)?.isOsrmSnapped ?? false),
+        );
+    final involvesDynamic =
+        _riderOriginNodeId.startsWith('n_dyn_') ||
+        _riderOriginNodeId.startsWith('n_pick_') ||
+        _riderOriginNodeId.startsWith('n_tap_') ||
+        target.nodeId.startsWith('n_dyn_') ||
+        target.nodeId.startsWith('n_pick_') ||
+        target.nodeId.startsWith('n_tap_');
+    final needsTikusRefresh =
+        _isJalanTikusMode &&
+        haversineDistanceKm(originPos, target.position) <= 65.0 &&
+        !_map.edges.any(
+          (e) =>
+              e.isJalanTikus &&
+              e.isOsrmSnapped &&
+              e.id.startsWith(
+                'e_osrm_dyn_${_riderOriginNodeId}_${target.nodeId}_',
+              ),
+        );
+    final needsDynamicOsrm =
+        _osrmService.enabled &&
+        (usesApproxEdge ||
+            involvesDynamic ||
+            needsTikusRefresh ||
+            destOffRoad.isOffRoad ||
+            originOffRoad.isOffRoad);
+
+    // Terapkan peringatan & jalur titik-titik (gaya jalan kaki) secara instan jika
+    // titik berada di laut, pulau terpisah, atau puncak gunung.
+    if (destOffRoad.isOffRoad || originOffRoad.isOffRoad) {
+      final warningMsg = destOffRoad.isOffRoad
+          ? destOffRoad.buildWarningMessage(target.name)
+          : originOffRoad.buildWarningMessage(activeOriginLabel);
+      final completelyOffRoad =
+          destOffRoad.isCompletelyUnreachableByRoad ||
+          originOffRoad.isCompletelyUnreachableByRoad ||
+          !result.found;
+
+      if (completelyOffRoad) {
+        result = result.copyWith(
+          hasNoRoadAccess: true,
+          isCompletelyOffRoad: true,
+          offRoadWarningMessage: warningMsg,
+          walkingConnectorPoints: [originPos, target.position],
+          isSnappingPending: needsDynamicOsrm,
+        );
+      } else {
+        // Jika puncak gunung/non-jalan dan offline, ubah segmen konektor terakhir jadi titik-titik jalan kaki.
+        final roadPts = <LatLng>[];
+        List<LatLng> walkPts = const [];
+        if (result.edgePath.length >= 2) {
+          final lastEdge = _map.edgeById(result.edgePath.last);
+          if (lastEdge != null && !lastEdge.isOsrmSnapped) {
+            final lastFromId = result.nodePath[result.nodePath.length - 2];
+            final lastFromPos = _map.nodeById(lastFromId)?.position;
+            if (lastFromPos != null) {
+              for (int i = 0; i < result.edgePath.length - 1; i++) {
+                final e = _map.edgeById(result.edgePath[i]);
+                if (e == null) continue;
+                final geom = e.geometryForDirection(
+                  reversed: e.fromNodeId != result.nodePath[i],
+                );
+                for (final p in geom) {
+                  if (roadPts.isEmpty ||
+                      (roadPts.last.latitude - p.latitude).abs() > 1e-7 ||
+                      (roadPts.last.longitude - p.longitude).abs() > 1e-7) {
+                    roadPts.add(p);
+                  }
+                }
+              }
+              walkPts = [lastFromPos, target.position];
+            }
+          }
+        }
+        result = result.copyWith(
+          polylinePoints: roadPts.length >= 2 ? roadPts : null,
+          hasNoRoadAccess: true,
+          isCompletelyOffRoad: walkPts.isEmpty && roadPts.length < 2,
+          offRoadWarningMessage: warningMsg,
+          walkingConnectorPoints: walkPts.isNotEmpty
+              ? walkPts
+              : [originPos, target.position],
+          isSnappingPending: needsDynamicOsrm,
+        );
+      }
+    } else if (needsDynamicOsrm && usesApproxEdge) {
+      result = result.copyWith(isSnappingPending: true);
+    }
 
     _activeResult = result;
+    _previewAlternativeIndex = -1;
     _phase = result.found ? RidePhase.searchingPath : RidePhase.idle;
     final triggerId = ++_searchTriggerId;
     if (focusCamera) {
@@ -1313,8 +2146,361 @@ class NavigationController extends ChangeNotifier {
     notifyListeners();
 
     if (result.found && result.edgePath.isNotEmpty) {
-      unawaited(_hydrateActiveEdgesWithOsrm(result, triggerId));
+      if (needsDynamicOsrm) {
+        unawaited(
+          _hydrateDynamicPointToPointOsrm(
+            originNodeId: _riderOriginNodeId,
+            destinationNodeId: target.nodeId,
+            destinationName: target.name,
+            triggerId: triggerId,
+          ),
+        );
+      } else {
+        unawaited(_hydrateActiveEdgesWithOsrm(result, triggerId));
+      }
     }
+  }
+
+  /// Menghubungkan titik Start/Goal dinamis atau lintas kota Pulau Jawa ke geometri
+  /// jalan raya nyata OSRM (non-tol + alternatif Jalan Tikus saat aktif), lalu menghitung
+  /// ulang A* hanya di atas ruas jalan asli agar tidak pernah ada jalur yang keluar jalan.
+  /// Jika tujuan berada di laut, gunung, atau jauh dari jalan (> 180 m), jalur motor
+  /// dihentikan di titik jalan terdekat dan disambung dengan jalur titik-titik seperti jalan kaki.
+  Future<void> _hydrateDynamicPointToPointOsrm({
+    required String originNodeId,
+    required String destinationNodeId,
+    required String destinationName,
+    required int triggerId,
+  }) async {
+    if (!_osrmService.enabled) return;
+    final fromNode = _map.nodeById(originNodeId);
+    final toNode = _map.nodeById(destinationNodeId);
+    if (fromNode == null || toNode == null) return;
+
+    final destDetect = OffRoadAreaDetector.detect(
+      toNode.position,
+      label: destinationName,
+    );
+    final originDetect = OffRoadAreaDetector.detect(
+      fromNode.position,
+      label: activeOriginLabel,
+    );
+
+    // Siapkan petunjuk simpul arteri nasional non-tol (Jalan Raya Serang-Jakarta, Pantura,
+    // Bogor-Puncak-Cianjur-Bandung) untuk membantu fallback router bila Valhalla sibuk.
+    final arterialViaHints = <LatLng>[];
+    if (haversineDistanceKm(fromNode.position, toNode.position) >= 24.0 &&
+        !destDetect.isOffRoad &&
+        !originDetect.isOffRoad) {
+      final backboneRef = _pathfinder.findPath(
+        map: _map,
+        originNodeId: originNodeId,
+        destinationNodeId: destinationNodeId,
+        computeAlternative: false,
+        allowJalanTikus: false,
+      );
+      if (backboneRef.found && backboneRef.nodePath.length >= 4) {
+        final majorMids = <LatLng>[];
+        for (int i = 1; i < backboneRef.nodePath.length - 1; i++) {
+          final n = _map.nodeById(backboneRef.nodePath[i]);
+          if (n != null && n.isMajorIntersection) {
+            if (haversineDistanceKm(n.position, fromNode.position) > 8.0 &&
+                haversineDistanceKm(n.position, toNode.position) > 8.0) {
+              majorMids.add(n.position);
+            }
+          }
+        }
+        if (majorMids.isNotEmpty) {
+          final step = math.max(1, (majorMids.length / 3).ceil());
+          for (int i = 0; i < majorMids.length && arterialViaHints.length < 3; i += step) {
+            arterialViaHints.add(majorMids[i]);
+          }
+        }
+      }
+    }
+
+    final fetchRes = await _osrmService.fetchDynamicPointToPointRoutes(
+      from: fromNode.position,
+      to: toNode.position,
+      includeJalanTikus: _isJalanTikusMode,
+      arterialViaHints: arterialViaHints,
+    );
+    if (_disposed || triggerId != _searchTriggerId) return;
+
+    const double offRoadThresholdM = 180.0;
+    final bool destOffRoad =
+        destDetect.isOffRoad ||
+        fetchRes.noRouteFound ||
+        fetchRes.destinationOffRoadMeters > offRoadThresholdM;
+    final bool originOffRoad =
+        originDetect.isOffRoad ||
+        fetchRes.originOffRoadMeters > offRoadThresholdM;
+
+    // Jika OSRM tidak menemukan jalur jalan raya sama sekali (mis. laut lepas / pulau terisolasi)
+    if (fetchRes.paths.isEmpty) {
+      final hasOffRoad =
+          destOffRoad || originOffRoad || fetchRes.noRouteFound;
+      if (_activeResult != null) {
+        final effectiveDetect = destDetect.isOffRoad
+            ? destDetect
+            : (originDetect.isOffRoad
+                  ? originDetect
+                  : const OffRoadDetection(
+                      isOffRoad: true,
+                      kind: OffRoadAreaKind.offRoadGeneral,
+                      isCompletelyUnreachableByRoad: true,
+                    ));
+        _activeResult = _activeResult!.copyWith(
+          isSnappingPending: false,
+          hasNoRoadAccess: hasOffRoad,
+          isCompletelyOffRoad: hasOffRoad,
+          offRoadWarningMessage: hasOffRoad
+              ? effectiveDetect.buildWarningMessage(
+                  destinationName,
+                  offRoadDistanceMeters: fetchRes.destinationOffRoadMeters,
+                )
+              : null,
+          walkingConnectorPoints: hasOffRoad
+              ? [fromNode.position, toNode.position]
+              : const [],
+        );
+        notifyListeners();
+      }
+      return;
+    }
+
+    final firstPath = fetchRes.paths.first;
+    final bool hasRealDestGap =
+        haversineDistanceKm(firstPath.snappedTo, toNode.position) * 1000.0 >
+        offRoadThresholdM;
+    final bool hasRealOriginGap =
+        haversineDistanceKm(fromNode.position, firstPath.snappedFrom) * 1000.0 >
+        offRoadThresholdM;
+
+    final bool effectiveDestOffRoad = destOffRoad || hasRealDestGap;
+    final bool effectiveOriginOffRoad = originOffRoad || hasRealOriginGap;
+
+    // Jika jarak ke jalan terdekat terlalu ekstrem (> 20 km di tengah laut/hutan tanpa jalan),
+    // tandai sepenuhnya tidak ada jalur motor & tampilkan garis titik-titik dari Start -> Goal.
+    final bool tooFarForRoadApproach =
+        (destDetect.kind == OffRoadAreaKind.seaOrWater &&
+            fetchRes.destinationOffRoadMeters > 15000.0) ||
+        fetchRes.destinationOffRoadMeters > 35000.0;
+
+    if (tooFarForRoadApproach) {
+      if (_activeResult != null) {
+        final d = destDetect.isOffRoad
+            ? destDetect
+            : const OffRoadDetection(
+                isOffRoad: true,
+                kind: OffRoadAreaKind.seaOrWater,
+                isCompletelyUnreachableByRoad: true,
+              );
+        _activeResult = _activeResult!.copyWith(
+          isSnappingPending: false,
+          hasNoRoadAccess: true,
+          isCompletelyOffRoad: true,
+          offRoadWarningMessage: d.buildWarningMessage(
+            destinationName,
+            offRoadDistanceMeters: fetchRes.destinationOffRoadMeters,
+          ),
+          walkingConnectorPoints: [fromNode.position, toNode.position],
+        );
+        notifyListeners();
+      }
+      return;
+    }
+
+    final extraNodes = <RoadNode>[];
+    final extraEdges = <RoadEdge>[];
+
+    // Jika tujuan berada di area tanpa jalan (laut/gunung/non-jalan > 180 m),
+    // hentikan ujung jalur motor TEPAT di titik jalan terakhir (`snappedTo`)!
+    String effectiveTargetId = destinationNodeId;
+    if (effectiveDestOffRoad && hasRealDestGap) {
+      effectiveTargetId =
+          'n_osrm_road_end_${originNodeId}_$destinationNodeId';
+      extraNodes.add(
+        RoadNode(
+          id: effectiveTargetId,
+          position: firstPath.snappedTo,
+          label: 'Ujung Jalan Terdekat ($destinationName)',
+          district: 'Akses Jalan Terakhir',
+          isMajorIntersection: true,
+        ),
+      );
+    }
+
+    String effectiveOriginId = originNodeId;
+    if (effectiveOriginOffRoad && hasRealOriginGap) {
+      effectiveOriginId =
+          'n_osrm_road_start_${originNodeId}_$destinationNodeId';
+      extraNodes.add(
+        RoadNode(
+          id: effectiveOriginId,
+          position: firstPath.snappedFrom,
+          label: 'Ujung Jalan Terdekat ($activeOriginLabel)',
+          district: 'Akses Jalan Awal',
+          isMajorIntersection: true,
+        ),
+      );
+    }
+
+    final primaryDuration = firstPath.durationSeconds > 0
+        ? firstPath.durationSeconds
+        : (firstPath.distanceKm / 48.0 * 3600.0);
+
+    for (int rIdx = 0; rIdx < fetchRes.paths.length; rIdx++) {
+      final path = fetchRes.paths[rIdx];
+      if (!SerangGeoBounds.isValidJavaPolyline(path.points)) continue;
+
+      final pts = path.points;
+      final segmentCount = pts.length >= 24
+          ? 6
+          : (pts.length >= 12 ? 4 : (pts.length >= 5 ? 3 : 2));
+      final splits = <int>[0];
+      for (int k = 1; k < segmentCount; k++) {
+        final idx = ((pts.length - 1) * k / segmentCount).round();
+        if (idx > splits.last && idx < pts.length - 1) {
+          splits.add(idx);
+        }
+      }
+      splits.add(pts.length - 1);
+
+      // Pastikan A* selalu mengutamakan jalur utama arteri nasional (Jalan Raya Serang-Jakarta,
+      // Pantura, Bogor-Puncak-Cianjur-Bandung) dibanding jalur alternatif lebih lambat.
+      final pathDuration = path.durationSeconds > 0
+          ? path.durationSeconds
+          : (path.distanceKm / 42.0 * 3600.0);
+      final double arterialWeight = rIdx == 0 && !path.isJalanTikus
+          ? 1.0
+          : (path.isJalanTikus
+                ? 1.0
+                : (pathDuration / math.max(1.0, primaryDuration))
+                    .clamp(1.06, 1.38));
+
+      String prevId = effectiveOriginId;
+      for (int s = 1; s < splits.length; s++) {
+        final segPts = pts.sublist(splits[s - 1], splits[s] + 1);
+        final isLast = s == splits.length - 1;
+        final nextId = isLast
+            ? effectiveTargetId
+            : 'n_osrm_mid_${effectiveOriginId}_${effectiveTargetId}_${rIdx}_$s';
+        final stepRoadName =
+            path.stepRoadNames.isNotEmpty
+                ? path.stepRoadNames[(s - 1) % path.stepRoadNames.length]
+                : path.roadName;
+        if (!isLast) {
+          extraNodes.add(
+            RoadNode(
+              id: nextId,
+              position: segPts.last,
+              label: path.isJalanTikus
+                  ? 'Pintas Motor $s ($stepRoadName)'
+                  : 'Ruas $stepRoadName',
+              district: 'Pulau Jawa · Jalan Nyata',
+            ),
+          );
+        }
+        extraEdges.add(
+          RoadEdge(
+            id: 'e_osrm_dyn_${effectiveOriginId}_${effectiveTargetId}_${rIdx}_$s',
+            fromNodeId: prevId,
+            toNodeId: nextId,
+            roadClass: path.isJalanTikus
+                ? RoadClass.alley
+                : (rIdx == 0 ? RoadClass.arterial : RoadClass.avenue),
+            traffic: RoadTraffic.lancar,
+            geometry: segPts,
+            roadName: stepRoadName,
+            isOsrmSnapped: true,
+            isMotorcycleShortcut: path.isJalanTikus,
+            arterialCostFactor: arterialWeight,
+          ),
+        );
+        prevId = nextId;
+      }
+    }
+
+    if (extraEdges.isEmpty || _disposed || triggerId != _searchTriggerId) {
+      return;
+    }
+
+    _map = _map.withAppendedGraph(
+      extraNodes: extraNodes,
+      extraEdges: extraEdges,
+    );
+    _cachedDynamicGraph = null;
+    _cachedGraphKey = null;
+
+    if (_selectedWaypoint != null &&
+        (_phase == RidePhase.searchingPath ||
+            _phase == RidePhase.routeReady ||
+            _phase == RidePhase.idle)) {
+      // Jalankan A* HANYA di atas ruas jalan nyata (`excludeUnsnappedApprox: true`)
+      // sehingga A* tidak pernah memilih garis lurus perkiraan yang keluar jalur!
+      AStarResult snappedRes = _pathfinder.findPath(
+        map: _map,
+        originNodeId: effectiveOriginId,
+        destinationNodeId: effectiveTargetId,
+        allowJalanTikus: _isJalanTikusMode,
+        excludeUnsnappedApprox: true,
+      );
+      if (!snappedRes.found) {
+        snappedRes = _pathfinder.findPath(
+          map: _map,
+          originNodeId: effectiveOriginId,
+          destinationNodeId: effectiveTargetId,
+          allowJalanTikus: _isJalanTikusMode,
+          excludeUnsnappedApprox: false,
+        );
+      }
+
+      if (effectiveDestOffRoad || effectiveOriginOffRoad) {
+        final effectiveDetect = destDetect.isOffRoad
+            ? destDetect
+            : (originDetect.isOffRoad
+                  ? originDetect
+                  : const OffRoadDetection(
+                      isOffRoad: true,
+                      kind: OffRoadAreaKind.offRoadGeneral,
+                      isCompletelyUnreachableByRoad: false,
+                    ));
+        final destWalkPts = hasRealDestGap
+            ? <LatLng>[firstPath.snappedTo, toNode.position]
+            : (destDetect.isOffRoad
+                  ? <LatLng>[firstPath.snappedTo, toNode.position]
+                  : const <LatLng>[]);
+        final originWalkPts = hasRealOriginGap
+            ? <LatLng>[fromNode.position, firstPath.snappedFrom]
+            : const <LatLng>[];
+        final offRoadMeters = effectiveDestOffRoad
+            ? math.max(
+                fetchRes.destinationOffRoadMeters,
+                haversineDistanceKm(firstPath.snappedTo, toNode.position) *
+                    1000.0,
+              )
+            : fetchRes.originOffRoadMeters;
+
+        snappedRes = snappedRes.copyWith(
+          hasNoRoadAccess: true,
+          isCompletelyOffRoad: !snappedRes.found,
+          offRoadWarningMessage: effectiveDetect.buildWarningMessage(
+            effectiveDestOffRoad ? destinationName : activeOriginLabel,
+            offRoadDistanceMeters: offRoadMeters,
+          ),
+          walkingConnectorPoints: destWalkPts,
+          originWalkingConnectorPoints: originWalkPts,
+          isSnappingPending: false,
+        );
+      } else {
+        snappedRes = snappedRes.copyWith(isSnappingPending: false);
+      }
+
+      _activeResult = snappedRes;
+      _cameraFocusNonce++;
+    }
+    notifyListeners();
   }
 
   /// Memeriksa kecocokan ujung geometri cache dengan posisi simpul graf saat ini
@@ -1368,6 +2554,7 @@ class NavigationController extends ChangeNotifier {
         map: _map,
         originNodeId: _riderOriginNodeId,
         destinationNodeId: _selectedWaypoint!.nodeId,
+        allowJalanTikus: _isJalanTikusMode,
       );
     }
     notifyListeners();
@@ -1513,6 +2700,7 @@ class NavigationController extends ChangeNotifier {
         map: _map,
         originNodeId: _riderOriginNodeId,
         destinationNodeId: _selectedWaypoint!.nodeId,
+        allowJalanTikus: _isJalanTikusMode,
       );
     }
     notifyListeners();
@@ -1587,6 +2775,7 @@ class NavigationController extends ChangeNotifier {
       // Tetapkan posisi pengendara di Goal State tujuan SEBELUM menyimpan ke database lokal.
       _riderOriginNodeId = result.destinationNodeId;
       if (dest != null) {
+        _customOriginWaypoint = dest;
         final originName =
             _map.nodeById(result.originNodeId)?.label ??
             'Alun-Alun Kota Serang';

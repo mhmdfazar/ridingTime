@@ -35,6 +35,11 @@ class LiveRideCard extends StatelessWidget {
         final result = controller.activeResult;
         final hasValidRoute =
             result != null && result.found && result.nodePath.length >= 2;
+        final isSameOriginGoal =
+            controller.selectedWaypoint != null &&
+            controller.selectedWaypoint!.nodeId ==
+                controller.riderOriginNodeId &&
+            !hasValidRoute;
         final phase = controller.phase;
         final destName =
             controller.selectedWaypoint?.name ?? 'Belum ada Goal State dipilih';
@@ -60,7 +65,9 @@ class LiveRideCard extends StatelessWidget {
                     ? 'Tiba (${_formatClockTime(now)} WIB)'
                     : '${_formatClockTime(etaMin)} - ${_formatClockTime(etaMax)}';
 
-                final remainingMinsLabel = !hasValidRoute
+                final remainingMinsLabel = isSameOriginGoal
+                    ? 'Start & tujuan sama di $destName · Uji dari Mall of Serang'
+                    : !hasValidRoute
                     ? 'Ketuk Goal State di peta untuk menghitung ETA'
                     : phase == RidePhase.arrived
                     ? 'Perjalanan selesai · ${result.metrics.totalDistanceKm.toStringAsFixed(2)} km ditempuh'
@@ -254,6 +261,7 @@ class LiveRideCard extends StatelessWidget {
             _PrimaryRideActionRow(
               controller: controller,
               hasValidRoute: hasValidRoute,
+              isSameOriginGoal: isSameOriginGoal,
               phase: phase,
             ),
 
@@ -272,11 +280,13 @@ class _PrimaryRideActionRow extends StatelessWidget {
   const _PrimaryRideActionRow({
     required this.controller,
     required this.hasValidRoute,
+    required this.isSameOriginGoal,
     required this.phase,
   });
 
   final NavigationController controller;
   final bool hasValidRoute;
+  final bool isSameOriginGoal;
   final RidePhase phase;
 
   @override
@@ -288,7 +298,22 @@ class _PrimaryRideActionRow extends StatelessWidget {
     final Color buttonColor;
     final VoidCallback? onPressed;
 
-    if (!hasValidRoute) {
+    if (isSameOriginGoal) {
+      final targetId = controller.selectedWaypoint?.nodeId ?? 'n_alun_alun';
+      final demoOrigin = targetId == 'n_alun_alun' ? 'n_ciceri' : 'n_alun_alun';
+      buttonLabel = targetId == 'n_alun_alun'
+          ? 'Tes Mall → Alun-Alun (1 Arah)'
+          : 'Mulai dari Alun-Alun Serang';
+      buttonIcon = Icons.u_turn_right_rounded;
+      buttonColor = palette.isDark
+          ? const Color(0xFF7C3AED)
+          : const Color(0xFF6D28D9);
+      onPressed = () => controller.selectPresetRoute(
+        demoOrigin,
+        targetId,
+        enableOneWay: targetId == 'n_alun_alun',
+      );
+    } else if (!hasValidRoute) {
       buttonLabel = 'Mulai Perjalanan';
       buttonIcon = Icons.navigation_rounded;
       buttonColor = palette.brandPrimary;

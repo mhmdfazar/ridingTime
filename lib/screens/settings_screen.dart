@@ -541,6 +541,24 @@ class _SettingsScreenState extends State<SettingsScreen>
                             const SizedBox(height: 8),
                             _GroupedSettingsCard(
                               children: [
+                                _SettingsSwitchRow(
+                                  icon: Icons.u_turn_right_rounded,
+                                  title: 'Mode 1 Arah (One-Way Routing)',
+                                  subtitle: ctrl.isOneWayMode
+                                      ? 'Aktif · Mengikuti aturan arah arus jalan satu arah.'
+                                      : 'Nonaktif · Ruas jalan dievaluasi bebas dua arah.',
+                                  value: ctrl.isOneWayMode,
+                                  onChanged: ctrl.setOneWayMode,
+                                ),
+                                _SettingsSwitchRow(
+                                  icon: Icons.two_wheeler_rounded,
+                                  title: 'Aktifkan Jalan Tikus (Khusus Motor)',
+                                  subtitle: ctrl.isJalanTikusMode
+                                      ? 'Aktif · A* membuka gang tembus & jalur pintas permukiman khusus motor.'
+                                      : 'Nonaktif · A* hanya memakai jalan raya utama/umum.',
+                                  value: ctrl.isJalanTikusMode,
+                                  onChanged: ctrl.setJalanTikusMode,
+                                ),
                                 _SettingsActionRow(
                                   icon: Icons.gps_fixed_rounded,
                                   title: 'Kamera Ikuti Rider',
@@ -732,12 +750,21 @@ class _SettingsActionRow extends StatelessWidget {
                 ),
                 if (trailingValue != null) ...[
                   const SizedBox(width: 8),
-                  Text(
-                    trailingValue!,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: palette.textMuted,
+                  Flexible(
+                    flex: 0,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 118),
+                      child: Text(
+                        trailingValue!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.end,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: palette.textMuted,
+                        ),
+                      ),
                     ),
                   ),
                 ],
@@ -749,6 +776,92 @@ class _SettingsActionRow extends StatelessWidget {
                 ),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingsSwitchRow extends StatelessWidget {
+  const _SettingsSwitchRow({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () => onChanged(!value),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: value
+                      ? palette.brandPrimary.withValues(alpha: 0.14)
+                      : palette.cardAltBg,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(
+                  icon,
+                  size: 19,
+                  color: value ? palette.brandPrimary : palette.textSecondary,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: palette.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        fontSize: 11.5,
+                        height: 1.35,
+                        color: palette.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Switch.adaptive(
+                value: value,
+                activeThumbColor: palette.onBrandPrimary,
+                activeTrackColor: palette.brandPrimary,
+                onChanged: onChanged,
+              ),
+            ],
           ),
         ),
       ),

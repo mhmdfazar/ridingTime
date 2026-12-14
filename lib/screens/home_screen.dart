@@ -1665,6 +1665,7 @@ class _CategorySection extends StatelessWidget {
     final palette = context.palette;
     final items = <(WaypointCategory?, String, IconData)>[
       (null, 'Semua', Icons.apps_rounded),
+      (WaypointCategory.hub, 'Pusat', Icons.location_city_rounded),
       (WaypointCategory.transit, 'Transit', Icons.train_rounded),
       (WaypointCategory.campus, 'Kampus', Icons.school_rounded),
       (WaypointCategory.school, 'Sekolah', Icons.menu_book_rounded),
@@ -1828,10 +1829,10 @@ class _HighlightModesRow extends StatelessWidget {
     );
 
     final secondaryCard = _ModeSpotlightCard(
-      eyebrow: 'Simulasi Lalu Lintas',
+      eyebrow: 'Simulasi Lalu Lintas & 1 Arah',
       title: 'Uji Hambatan Jalan',
       subtitle:
-          'Tandai ruas jalan padat atau ditutup untuk menguji rute pengalihan.',
+          'Uji kemacetan, penutupan, & aturan jalan 1 arah (putar balik Mall of Serang & Alun-Alun).',
       ctaLabel: 'Coba Mode',
       isPrimaryContrast: false,
       ctaBg: palette.textPrimary,

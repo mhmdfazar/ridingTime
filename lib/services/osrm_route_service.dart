@@ -6,6 +6,64 @@ import 'package:latlong2/latlong.dart';
 import '../models/road_network.dart';
 import 'history_storage.dart';
 
+/// Satu hasil rute geometri real-time untuk titik dinamis & lintas kota Pulau Jawa.
+class DynamicOsrmPath {
+  const DynamicOsrmPath({
+    required this.points,
+    required this.roadName,
+    required this.distanceKm,
+    required this.isJalanTikus,
+    required this.snappedFrom,
+    required this.snappedTo,
+    this.durationSeconds = 0.0,
+    this.originSnapDistanceMeters = 0.0,
+    this.destinationSnapDistanceMeters = 0.0,
+    this.usesTollRoad = false,
+    this.isPrimaryArterial = false,
+    this.stepRoadNames = const [],
+  });
+
+  final List<LatLng> points;
+  final String roadName;
+  final double distanceKm;
+  final bool isJalanTikus;
+  final LatLng snappedFrom;
+  final LatLng snappedTo;
+  final double durationSeconds;
+  final double originSnapDistanceMeters;
+  final double destinationSnapDistanceMeters;
+  final bool usesTollRoad;
+  final bool isPrimaryArterial;
+  final List<String> stepRoadNames;
+}
+
+/// Hasil lengkap permintaan rute dinamis OSRM beserta jarak snap ke jalan terdekat
+/// (digunakan untuk mendeteksi tujuan di laut, gunung, atau area tanpa akses jalan).
+class DynamicOsrmFetchResult {
+  const DynamicOsrmFetchResult({
+    required this.paths,
+    required this.noRouteFound,
+    required this.originOffRoadMeters,
+    required this.destinationOffRoadMeters,
+    this.snappedOrigin,
+    this.snappedDestination,
+  });
+
+  static const DynamicOsrmFetchResult empty = DynamicOsrmFetchResult(
+    paths: [],
+    noRouteFound: false,
+    originOffRoadMeters: 0.0,
+    destinationOffRoadMeters: 0.0,
+  );
+
+  final List<DynamicOsrmPath> paths;
+  final bool noRouteFound;
+  final double originOffRoadMeters;
+  final double destinationOffRoadMeters;
+  final LatLng? snappedOrigin;
+  final LatLng? snappedDestination;
+}
+
 /// Layanan penyelarasan geometri jalan raya **NON-TOL** melalui OSRM Public API
 /// (`router.project-osrm.org`, kompatibel penuh dengan CORS di Flutter Web/Chrome
 /// maupun Android) dengan:
@@ -29,6 +87,8 @@ class OsrmRouteService {
   final bool enabled;
 
   final Map<String, List<LatLng>> _memoryCache = <String, List<LatLng>>{};
+  final Map<String, DynamicOsrmFetchResult> _dynamicCache =
+      <String, DynamicOsrmFetchResult>{};
   final Set<String> _failedEdgeIds = <String>{};
   bool _cacheHydrated = false;
   DateTime _lastRequestAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -111,33 +171,660 @@ class OsrmRouteService {
     return geom[geom.length ~/ 2];
   }
 
-  /// Mengirim request ke OSRM (`router.project-osrm.org`, selalu mengembalikan
-  /// header CORS valid untuk HTTP 200 di Chrome tanpa opsi tidak didukung CH).
+  /// Mengirim request ke OSRM (kompatibel penuh dengan CORS di Chrome/Web & Android).
   Future<http.Response?> _getOsrm({
     required String coordSpec,
     required String queryOptions,
     required Duration timeout,
+    String profile = 'driving',
+    String? baseUrlOverride,
   }) async {
     final httpClient = client ?? http.Client();
     final ownsClient = client == null;
     try {
       await _respectRateLimit();
-      final uri = Uri.parse(
-        'https://router.project-osrm.org/route/v1/driving/$coordSpec?$queryOptions',
-      );
+      final base =
+          baseUrlOverride ?? 'https://router.project-osrm.org/route/v1/$profile';
+      final uri = Uri.parse('$base/$coordSpec?$queryOptions');
       final res = await httpClient
           .get(
             uri,
             headers: const <String, String>{'Accept': 'application/json'},
           )
           .timeout(timeout);
-      return res.statusCode == 200 ? res : null;
+      return (res.statusCode == 200 || res.statusCode == 400) ? res : null;
     } catch (_) {
       return null;
     } finally {
       if (ownsClient) {
         httpClient.close();
       }
+    }
+  }
+
+  /// Mengambil geometri rute jalan raya UTAMA NON-TOL untuk motor di seluruh Pulau Jawa
+  /// (seperti Jalan Raya Serang–Jakarta, Jalan Pantura, Jalan Raya Bogor–Puncak–Cianjur–Bandung):
+  /// - **Prioritas 1: Valhalla `motorcycle`** (`use_tolls: 0.0`, `use_highways: 1.0`, `use_trails: 0.0`,
+  ///   `alternates: 2`) yang secara native memilih jalan arteri nasional non-tol seperti Google Maps Motor.
+  /// - **Prioritas 2: OSRM `routed-car` dengan `exclude=motorway`** (tetap memilih jalan arteri
+  ///   nasional non-tol, BUKAN jalan kampung sepeda!).
+  /// - **Prioritas 3: OSRM `driving`** dipandu koridor arteri [arterialViaHints].
+  /// - **Jalan Tikus (khusus saat [includeJalanTikus] aktif)**: permintaan khusus rute pintas lokal.
+  Future<DynamicOsrmFetchResult> fetchDynamicPointToPointRoutes({
+    required LatLng from,
+    required LatLng to,
+    required bool includeJalanTikus,
+    List<LatLng> arterialViaHints = const [],
+    Duration timeout = const Duration(seconds: 10),
+  }) async {
+    if (!enabled ||
+        !SerangGeoBounds.isValidJavaCoord(from) ||
+        !SerangGeoBounds.isValidJavaCoord(to)) {
+      return DynamicOsrmFetchResult.empty;
+    }
+
+    final straightKm = haversineDistanceKm(from, to);
+    final effectiveTimeout = straightKm > 240.0
+        ? const Duration(seconds: 15)
+        : timeout;
+    final cacheKey =
+        '${from.latitude.toStringAsFixed(4)},${from.longitude.toStringAsFixed(4)}->'
+        '${to.latitude.toStringAsFixed(4)},${to.longitude.toStringAsFixed(4)}#$includeJalanTikus';
+    final cachedDynamic = _dynamicCache[cacheKey];
+    if (cachedDynamic != null && cachedDynamic.paths.isNotEmpty) {
+      return cachedDynamic;
+    }
+
+    final coordSpec =
+        '${from.longitude.toStringAsFixed(5)},${from.latitude.toStringAsFixed(5)};'
+        '${to.longitude.toStringAsFixed(5)},${to.latitude.toStringAsFixed(5)}';
+
+    final out = <DynamicOsrmPath>[];
+    bool noRouteDetected = false;
+    double bestOriginSnapM = 0.0;
+    double bestDestSnapM = 0.0;
+    LatLng? snappedOrigin;
+    LatLng? snappedDestination;
+
+    void absorbParsed(_ParsedOsrmBatch batch) {
+      if (batch.noRoute) {
+        noRouteDetected = true;
+      }
+      if (batch.paths.isNotEmpty) {
+        final first = batch.paths.first;
+        if (snappedDestination == null ||
+            first.destinationSnapDistanceMeters < bestDestSnapM) {
+          bestOriginSnapM = first.originSnapDistanceMeters;
+          bestDestSnapM = first.destinationSnapDistanceMeters;
+          snappedOrigin = first.snappedFrom;
+          snappedDestination = first.snappedTo;
+        }
+        out.addAll(batch.paths);
+      }
+    }
+
+    // 1. PRIORITAS UTAMA: Valhalla native `motorcycle` (bebas tol, utamakan arteri utama/Pantura/Jl. Raya Nasional)
+    // Adaptasikan jumlah `alternates` terhadap jarak lurus agar rute lintas Pulau Jawa (> 300 km)
+    // seperti Serang -> Semarang / Yogyakarta / Surabaya / Malang / Banyuwangi selalu sukses.
+    final int requestedAlts = straightKm <= 260.0
+        ? 2
+        : (straightKm <= 460.0 ? 1 : 0);
+    var valhallaMain = await _fetchValhallaMotorcycle(
+      from: from,
+      to: to,
+      useHighways: 1.0,
+      useTrails: 0.0,
+      shortest: false,
+      alternates: requestedAlts,
+      isJalanTikus: false,
+      timeout: effectiveTimeout,
+    );
+    // Jika server Valhalla menolak `alternates` pada rute jarak jauh, ulangi segera tanpa `alternates`.
+    if (valhallaMain.paths.isEmpty && !valhallaMain.noRoute && requestedAlts > 0) {
+      valhallaMain = await _fetchValhallaMotorcycle(
+        from: from,
+        to: to,
+        useHighways: 1.0,
+        useTrails: 0.0,
+        shortest: false,
+        alternates: 0,
+        isJalanTikus: false,
+        timeout: effectiveTimeout,
+      );
+    }
+    absorbParsed(valhallaMain);
+
+    // 2. FALLBACK ARTERI NON-TOL: OSRM `routed-car` dengan `exclude=motorway`
+    // (tetap memakai jalan nasional/arteri, TIDAK pernah turun ke jalan desa ala sepeda!)
+    final hasCleanNonTollMain = out.any(
+      (p) => !p.usesTollRoad && !p.isJalanTikus,
+    );
+    if (!hasCleanNonTollMain) {
+      final carNonTollRes = await _getOsrm(
+        coordSpec: coordSpec,
+        queryOptions:
+            'overview=full&geometries=geojson&alternatives=true&steps=true&exclude=motorway',
+        timeout: effectiveTimeout,
+        baseUrlOverride:
+            'https://routing.openstreetmap.de/routed-car/route/v1/driving',
+      );
+      if (carNonTollRes != null && carNonTollRes.body.isNotEmpty) {
+        absorbParsed(
+          _parseDynamicBatch(
+            carNonTollRes.body,
+            from: from,
+            to: to,
+            isJalanTikus: false,
+            isPrimaryArterial: true,
+            maxRoutes: 2,
+          ),
+        );
+      }
+    }
+
+    // 3. FALLBACK TERAKHIR: Public OSRM `driving` dipandu koridor arteri non-tol (via-anchors)
+    if (!out.any((p) => !p.usesTollRoad && !p.isJalanTikus)) {
+      final guidedCoords = <LatLng>[
+        from,
+        ...arterialViaHints.take(4),
+        to,
+      ];
+      final guidedSpec = guidedCoords
+          .map(
+            (p) =>
+                '${p.longitude.toStringAsFixed(5)},${p.latitude.toStringAsFixed(5)}',
+          )
+          .join(';');
+      final drivingRes = await _getOsrm(
+        coordSpec: arterialViaHints.isNotEmpty ? guidedSpec : coordSpec,
+        queryOptions:
+            'overview=full&geometries=geojson&alternatives=true&steps=true&continue_straight=true',
+        timeout: effectiveTimeout,
+        profile: 'driving',
+      );
+      if (drivingRes != null && drivingRes.body.isNotEmpty) {
+        absorbParsed(
+          _parseDynamicBatch(
+            drivingRes.body,
+            from: from,
+            to: to,
+            isJalanTikus: false,
+            isPrimaryArterial: true,
+            maxRoutes: 2,
+          ),
+        );
+      }
+    }
+
+    // 4. JALAN TIKUS KHUSUS MOTOR: HANYA dijalankan jika pengguna mengaktifkan sakelar Jalan Tikus!
+    if (includeJalanTikus && straightKm <= 65.0) {
+      final tikusValhalla = await _fetchValhallaMotorcycle(
+        from: from,
+        to: to,
+        useHighways: 0.15,
+        useTrails: 0.45,
+        shortest: true,
+        alternates: 0,
+        isJalanTikus: true,
+        timeout: effectiveTimeout,
+      );
+      if (tikusValhalla.paths.isNotEmpty) {
+        absorbParsed(tikusValhalla);
+      } else {
+        final bikeRes = await _getOsrm(
+          coordSpec: coordSpec,
+          queryOptions: 'overview=full&geometries=geojson&steps=true',
+          timeout: effectiveTimeout,
+          baseUrlOverride:
+              'https://routing.openstreetmap.de/routed-bike/route/v1/driving',
+        );
+        if (bikeRes != null && bikeRes.body.isNotEmpty) {
+          absorbParsed(
+            _parseDynamicBatch(
+              bikeRes.body,
+              from: from,
+              to: to,
+              isJalanTikus: true,
+              isPrimaryArterial: false,
+              maxRoutes: 1,
+            ),
+          );
+        }
+      }
+    }
+
+    // Prioritaskan rute non-tol dan urutkan secara deterministik seperti Google Maps:
+    // 1) Jalur arteri utama tercepat non-tol (#0)
+    // 2) Rute alternatif arteri / Jalan Tikus pembanding (#1..#2)
+    final nonToll = out.where((p) => !p.usesTollRoad).toList();
+    final selectedPaths = List<DynamicOsrmPath>.from(
+      nonToll.isNotEmpty ? nonToll : out,
+    );
+    selectedPaths.sort((a, b) {
+      if (a.isJalanTikus != b.isJalanTikus) {
+        return a.isJalanTikus ? 1 : -1;
+      }
+      if (a.isPrimaryArterial != b.isPrimaryArterial) {
+        return a.isPrimaryArterial ? -1 : 1;
+      }
+      final aDur = a.durationSeconds > 0
+          ? a.durationSeconds
+          : (a.distanceKm / 42.0 * 3600.0);
+      final bDur = b.durationSeconds > 0
+          ? b.durationSeconds
+          : (b.distanceKm / 42.0 * 3600.0);
+      return aDur.compareTo(bDur);
+    });
+
+    // Deduplikasi berdasarkan panjang jarak & nama ruas hampir identik
+    final uniquePaths = <DynamicOsrmPath>[];
+    for (final p in selectedPaths) {
+      final duplicate = uniquePaths.any(
+        (u) =>
+            u.isJalanTikus == p.isJalanTikus &&
+            (u.distanceKm - p.distanceKm).abs() < 0.12 &&
+            u.roadName == p.roadName,
+      );
+      if (!duplicate) {
+        uniquePaths.add(p);
+      }
+    }
+
+    final result = DynamicOsrmFetchResult(
+      paths: List<DynamicOsrmPath>.unmodifiable(uniquePaths.take(3)),
+      noRouteFound: uniquePaths.isEmpty && noRouteDetected,
+      originOffRoadMeters: bestOriginSnapM,
+      destinationOffRoadMeters: bestDestSnapM,
+      snappedOrigin: snappedOrigin,
+      snappedDestination: snappedDestination,
+    );
+    if (result.paths.isNotEmpty) {
+      if (_dynamicCache.length >= 60) {
+        _dynamicCache.remove(_dynamicCache.keys.first);
+      }
+      _dynamicCache[cacheKey] = result;
+    }
+    return result;
+  }
+
+  /// Memanggil mesin routing native **Valhalla `motorcycle`** (`valhalla1.openstreetmap.de`)
+  /// melalui GET `?json=...` (bebas CORS preflight di Flutter Web, 100% gratis tanpa API Key).
+  Future<_ParsedOsrmBatch> _fetchValhallaMotorcycle({
+    required LatLng from,
+    required LatLng to,
+    required double useHighways,
+    required double useTrails,
+    required bool shortest,
+    required int alternates,
+    required bool isJalanTikus,
+    required Duration timeout,
+  }) async {
+    final httpClient = client ?? http.Client();
+    final ownsClient = client == null;
+    try {
+      await _respectRateLimit();
+      final payload = <String, dynamic>{
+        'locations': [
+          {
+            'lat': double.parse(from.latitude.toStringAsFixed(6)),
+            'lon': double.parse(from.longitude.toStringAsFixed(6)),
+            'type': 'break',
+          },
+          {
+            'lat': double.parse(to.latitude.toStringAsFixed(6)),
+            'lon': double.parse(to.longitude.toStringAsFixed(6)),
+            'type': 'break',
+          },
+        ],
+        'costing': 'motorcycle',
+        'costing_options': {
+          'motorcycle': {
+            'use_highways': useHighways,
+            'use_tolls': 0.0,
+            'use_trails': useTrails,
+            'use_ferry': 0.0,
+            'toll_booth_penalty': 50000,
+            'toll_booth_cost': 50000,
+            if (shortest) 'shortest': true,
+          },
+        },
+        if (alternates > 0) 'alternates': alternates,
+        'directions_options': {'units': 'kilometers'},
+      };
+
+      final encodedJson = Uri.encodeQueryComponent(jsonEncode(payload));
+      final uri = Uri.parse(
+        'https://valhalla1.openstreetmap.de/route?json=$encodedJson',
+      );
+      final res = await httpClient
+          .get(uri, headers: const <String, String>{'Accept': 'application/json'})
+          .timeout(timeout);
+      if (res.body.isEmpty) {
+        return const _ParsedOsrmBatch(paths: [], noRoute: false);
+      }
+
+      final decoded = jsonDecode(res.body);
+      if (decoded is! Map<String, dynamic>) {
+        return const _ParsedOsrmBatch(paths: [], noRoute: false);
+      }
+      if (res.statusCode != 200) {
+        final errCode = (decoded['error_code'] as num?)?.toInt();
+        // Valhalla 171 / 442 = No suitable edges / No path could be found (laut/terisolasi)
+        final isNoRoute = errCode == 171 || errCode == 442 || errCode == 170;
+        return _ParsedOsrmBatch(paths: const [], noRoute: isNoRoute);
+      }
+
+      final rawTrips = <Map<String, dynamic>>[];
+      if (decoded['trip'] is Map<String, dynamic>) {
+        rawTrips.add(decoded['trip'] as Map<String, dynamic>);
+      }
+      final alts = decoded['alternates'];
+      if (alts is List) {
+        for (final alt in alts) {
+          if (alt is Map<String, dynamic> &&
+              alt['trip'] is Map<String, dynamic>) {
+            rawTrips.add(alt['trip'] as Map<String, dynamic>);
+          }
+        }
+      }
+
+      final parsed = <DynamicOsrmPath>[];
+      for (int idx = 0; idx < rawTrips.length; idx++) {
+        final trip = rawTrips[idx];
+        final legs = trip['legs'];
+        if (legs is! List || legs.isEmpty) continue;
+        final firstLeg = legs.first;
+        if (firstLeg is! Map<String, dynamic>) continue;
+        final shape = (firstLeg['shape'] ?? '').toString();
+        if (shape.isEmpty) continue;
+
+        final decodedPts = decodePolyline6(shape);
+        if (decodedPts.length < 2) continue;
+
+        final pts = <LatLng>[];
+        bool valid = true;
+        for (final pt in decodedPts) {
+          if (!SerangGeoBounds.isValidJavaCoord(pt)) {
+            valid = false;
+            break;
+          }
+          if (pts.isEmpty ||
+              (pts.last.latitude - pt.latitude).abs() > 1e-6 ||
+              (pts.last.longitude - pt.longitude).abs() > 1e-6) {
+            pts.add(pt);
+          }
+        }
+        if (!valid || pts.length < 2) continue;
+
+        final originGapM = haversineDistanceKm(from, pts.first) * 1000.0;
+        final destGapM = haversineDistanceKm(to, pts.last) * 1000.0;
+        if (originGapM <= 160.0 && originGapM > 2.0) {
+          pts.insert(0, from);
+        }
+        if (destGapM <= 160.0 && destGapM > 2.0) {
+          pts.add(to);
+        }
+        if (!SerangGeoBounds.isValidJavaPolyline(pts)) continue;
+
+        final summary = trip['summary'] is Map<String, dynamic>
+            ? trip['summary'] as Map<String, dynamic>
+            : const <String, dynamic>{};
+        bool usesToll = summary['has_toll'] == true;
+        final durationSec = (summary['time'] as num?)?.toDouble() ?? 0.0;
+
+        final stepNames = <String>[];
+        final maneuvers = firstLeg['maneuvers'];
+        if (maneuvers is List) {
+          for (final m in maneuvers) {
+            if (m is! Map<String, dynamic>) continue;
+            if (m['toll'] == true) {
+              usesToll = true;
+            }
+            final sNames = m['street_names'];
+            if (sNames is List) {
+              for (final rawName in sNames) {
+                final clean = rawName.toString().trim();
+                if (clean.isEmpty) continue;
+                if (_isTollRoadName(clean.toLowerCase())) {
+                  usesToll = true;
+                } else if (!stepNames.contains(clean)) {
+                  stepNames.add(clean);
+                }
+              }
+            }
+          }
+        }
+
+        final primaryRoad = stepNames.isNotEmpty
+            ? stepNames.take(2).join(' · ')
+            : (isJalanTikus
+                  ? 'Jalur Motor / Jalan Tikus'
+                  : 'Jalan Raya Arteri Pulau Jawa');
+
+        parsed.add(
+          DynamicOsrmPath(
+            points: List<LatLng>.unmodifiable(pts),
+            roadName: isJalanTikus
+                ? 'Jalan Tikus via $primaryRoad'
+                : primaryRoad,
+            distanceKm: RoadNetworkMap.computePolylineKm(pts),
+            durationSeconds: durationSec,
+            isJalanTikus: isJalanTikus,
+            snappedFrom: pts.first,
+            snappedTo: pts.last,
+            originSnapDistanceMeters: originGapM,
+            destinationSnapDistanceMeters: destGapM,
+            usesTollRoad: usesToll,
+            isPrimaryArterial: !isJalanTikus && idx == 0,
+            stepRoadNames: List<String>.unmodifiable(stepNames.take(12)),
+          ),
+        );
+      }
+
+      return _ParsedOsrmBatch(paths: parsed, noRoute: parsed.isEmpty);
+    } catch (_) {
+      return const _ParsedOsrmBatch(paths: [], noRoute: false);
+    } finally {
+      if (ownsClient) {
+        httpClient.close();
+      }
+    }
+  }
+
+  /// Mendekode format polyline presisi 6 (`1e6`) standar Valhalla tanpa bitwise overflow.
+  static List<LatLng> decodePolyline6(String encoded) {
+    final pts = <LatLng>[];
+    int index = 0;
+    int lat = 0;
+    int lon = 0;
+    final len = encoded.length;
+
+    while (index < len) {
+      int result = 0;
+      int shift = 0;
+      int b;
+      do {
+        if (index >= len) return pts;
+        b = encoded.codeUnitAt(index++) - 63;
+        result |= (b & 0x1F) << shift;
+        shift += 5;
+      } while (b >= 0x20);
+      final dLat = (result & 1) != 0 ? -((result >> 1) + 1) : (result >> 1);
+      lat += dLat;
+
+      result = 0;
+      shift = 0;
+      do {
+        if (index >= len) return pts;
+        b = encoded.codeUnitAt(index++) - 63;
+        result |= (b & 0x1F) << shift;
+        shift += 5;
+      } while (b >= 0x20);
+      final dLon = (result & 1) != 0 ? -((result >> 1) + 1) : (result >> 1);
+      lon += dLon;
+
+      pts.add(LatLng(lat / 1e6, lon / 1e6));
+    }
+    return pts;
+  }
+
+  _ParsedOsrmBatch _parseDynamicBatch(
+    String rawBody, {
+    required LatLng from,
+    required LatLng to,
+    required bool isJalanTikus,
+    required bool isPrimaryArterial,
+    required int maxRoutes,
+  }) {
+    try {
+      final decoded = jsonDecode(rawBody);
+      if (decoded is! Map<String, dynamic>) {
+        return const _ParsedOsrmBatch(paths: [], noRoute: false);
+      }
+      final code = (decoded['code'] ?? '').toString();
+      if (code == 'NoRoute' || code == 'NoSegment') {
+        return const _ParsedOsrmBatch(paths: [], noRoute: true);
+      }
+      if (code != 'Ok') {
+        return const _ParsedOsrmBatch(paths: [], noRoute: false);
+      }
+
+      double originSnapM = 0.0;
+      double destSnapM = 0.0;
+
+      final waypoints = decoded['waypoints'];
+      if (waypoints is List && waypoints.length >= 2) {
+        final wp0 = waypoints[0];
+        final wp1 = waypoints[1];
+        if (wp0 is Map<String, dynamic>) {
+          originSnapM = (wp0['distance'] as num?)?.toDouble() ?? 0.0;
+        }
+        if (wp1 is Map<String, dynamic>) {
+          destSnapM = (wp1['distance'] as num?)?.toDouble() ?? 0.0;
+        }
+      }
+
+      final routes = decoded['routes'];
+      if (routes is! List || routes.isEmpty) {
+        return const _ParsedOsrmBatch(paths: [], noRoute: true);
+      }
+
+      final parsed = <DynamicOsrmPath>[];
+      for (final rawRoute in routes.take(maxRoutes)) {
+        if (rawRoute is! Map<String, dynamic>) continue;
+        final geom = rawRoute['geometry'];
+        if (geom is! Map<String, dynamic>) continue;
+        final rawCoords = geom['coordinates'];
+        if (rawCoords is! List || rawCoords.length < 2) continue;
+
+        final pts = <LatLng>[];
+        bool valid = true;
+        for (final item in rawCoords) {
+          if (item is List && item.length >= 2) {
+            final lon = (item[0] as num?)?.toDouble();
+            final lat = (item[1] as num?)?.toDouble();
+            if (lat == null || lon == null) continue;
+            final pt = LatLng(lat, lon);
+            if (!SerangGeoBounds.isValidJavaCoord(pt)) {
+              valid = false;
+              break;
+            }
+            if (pts.isEmpty) {
+              pts.add(pt);
+            } else {
+              final prev = pts.last;
+              if ((prev.latitude - pt.latitude).abs() > 1e-6 ||
+                  (prev.longitude - pt.longitude).abs() > 1e-6) {
+                pts.add(pt);
+              }
+            }
+          }
+        }
+        if (!valid || pts.length < 2) continue;
+
+        // Hitung ulang jarak snap aktual ke ujung jalan (jika OSRM tidak mengirim distance)
+        final actualOriginGapM = haversineDistanceKm(from, pts.first) * 1000.0;
+        final actualDestGapM = haversineDistanceKm(to, pts.last) * 1000.0;
+        final effOriginSnapM =
+            originSnapM > 0 ? originSnapM : actualOriginGapM;
+        final effDestSnapM = destSnapM > 0 ? destSnapM : actualDestGapM;
+
+        // Hanya sambungkan langsung ujung jalan ke koordinat jika jaraknya sangat dekat (<= 160 m);
+        // jika > 160 m (area laut/gunung/non-jalan), biarkan polyline jalan berhenti TEPAT di jalan!
+        if (effOriginSnapM <= 160.0 && actualOriginGapM > 2.0) {
+          pts.insert(0, from);
+        }
+        if (effDestSnapM <= 160.0 && actualDestGapM > 2.0) {
+          pts.add(to);
+        }
+
+        if (!SerangGeoBounds.isValidJavaPolyline(pts)) continue;
+
+        String bestName = isJalanTikus
+            ? 'Jalur Motor / Jalan Tikus'
+            : 'Jalan Raya Pulau Jawa';
+        bool usesToll = false;
+        final stepNames = <String>[];
+
+        final legs = rawRoute['legs'];
+        if (legs is List && legs.isNotEmpty) {
+          final firstLeg = legs.first;
+          if (firstLeg is Map<String, dynamic>) {
+            final summary = (firstLeg['summary'] ?? '').toString().trim();
+            if (summary.isNotEmpty) {
+              if (_isTollRoadName(summary.toLowerCase())) {
+                usesToll = true;
+              } else {
+                bestName = isJalanTikus
+                    ? 'Jalan Tikus via $summary'
+                    : summary;
+              }
+            }
+            final steps = firstLeg['steps'];
+            if (steps is List) {
+              for (final step in steps) {
+                if (step is! Map<String, dynamic>) continue;
+                final sName = (step['name'] ?? '').toString().trim();
+                final sRef = (step['ref'] ?? '').toString().trim();
+                if (_isTollRoadName(sName.toLowerCase()) ||
+                    _isTollRoadName(sRef.toLowerCase())) {
+                  usesToll = true;
+                }
+                if (sName.isNotEmpty &&
+                    !_isTollRoadName(sName.toLowerCase()) &&
+                    !stepNames.contains(sName)) {
+                  stepNames.add(sName);
+                }
+              }
+            }
+          }
+        }
+
+        final durationSec = (rawRoute['duration'] as num?)?.toDouble() ?? 0.0;
+        parsed.add(
+          DynamicOsrmPath(
+            points: List<LatLng>.unmodifiable(pts),
+            roadName: bestName,
+            distanceKm: RoadNetworkMap.computePolylineKm(pts),
+            durationSeconds: durationSec,
+            isJalanTikus: isJalanTikus,
+            snappedFrom: pts.first,
+            snappedTo: pts.last,
+            originSnapDistanceMeters: effOriginSnapM,
+            destinationSnapDistanceMeters: effDestSnapM,
+            usesTollRoad: usesToll,
+            isPrimaryArterial: isPrimaryArterial && parsed.isEmpty,
+            stepRoadNames: List<String>.unmodifiable(stepNames.take(12)),
+          ),
+        );
+      }
+
+      return _ParsedOsrmBatch(
+        paths: parsed,
+        noRoute: parsed.isEmpty,
+      );
+    } catch (_) {
+      return const _ParsedOsrmBatch(paths: [], noRoute: false);
     }
   }
 
@@ -410,7 +1097,7 @@ class OsrmRouteService {
                 final lat = (item[1] as num?)?.toDouble();
                 if (lat != null && lon != null) {
                   final pt = LatLng(lat, lon);
-                  if (!SerangGeoBounds.contains(pt)) {
+                  if (!SerangGeoBounds.isValidJavaCoord(pt)) {
                     invalid = true;
                     break;
                   }
@@ -577,7 +1264,7 @@ class OsrmRouteService {
           final lat = (item[1] as num?)?.toDouble();
           if (lat != null && lon != null) {
             final pt = LatLng(lat, lon);
-            if (!SerangGeoBounds.contains(pt)) return null;
+            if (!SerangGeoBounds.isValidJavaCoord(pt)) return null;
             final prev = snapped.last;
             if ((prev.latitude - pt.latitude).abs() > 1e-6 ||
                 (prev.longitude - pt.longitude).abs() > 1e-6) {
@@ -624,7 +1311,9 @@ class OsrmRouteService {
     final snappedKm = RoadNetworkMap.computePolylineKm(pts);
     if (snappedKm <= 0.05) return false;
 
-    final maxFactor = directKm < 1.5 ? 1.38 : 1.45;
+    final maxFactor = directKm >= 8.0
+        ? 1.85
+        : (directKm < 1.5 ? 1.38 : 1.48);
     if (snappedKm > localKm * maxFactor) {
       return false;
     }
@@ -659,4 +1348,14 @@ class OsrmRouteService {
     }
     return false;
   }
+}
+
+class _ParsedOsrmBatch {
+  const _ParsedOsrmBatch({
+    required this.paths,
+    required this.noRoute,
+  });
+
+  final List<DynamicOsrmPath> paths;
+  final bool noRoute;
 }

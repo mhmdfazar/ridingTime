@@ -6,6 +6,7 @@ import '../models/ride_state.dart';
 import '../widgets/dashboard/astar_formula_panel.dart';
 import '../widgets/dashboard/live_ride_card.dart';
 import '../widgets/dashboard/metrics_panel.dart';
+import '../widgets/dashboard/route_analysis_section.dart';
 import '../widgets/dashboard/route_status_stepper.dart';
 import '../widgets/dashboard/top_status_bar.dart';
 import '../widgets/dashboard/waypoint_list_panel.dart';
@@ -185,6 +186,8 @@ class _DesktopLayout extends StatelessWidget {
                       AStarFormulaSummaryCard(controller: controller),
                     ],
                     const SizedBox(height: 12),
+                    RouteDecisionAnalysisSection(controller: controller),
+                    const SizedBox(height: 12),
                     RouteStatusStepper(controller: controller),
                   ],
                 ),
@@ -241,6 +244,11 @@ class _TabletLayout extends StatelessWidget {
                         isCompact: true,
                       ),
                     ],
+                    const SizedBox(height: 12),
+                    RouteDecisionAnalysisSection(
+                      controller: controller,
+                      isCompact: true,
+                    ),
                     const SizedBox(height: 12),
                     RouteStatusStepper(controller: controller),
                   ],
@@ -341,6 +349,11 @@ class _MobileLayout extends StatelessWidget {
                       isCompact: true,
                     ),
                   ],
+                  const SizedBox(height: 10),
+                  RouteDecisionAnalysisSection(
+                    controller: controller,
+                    isCompact: true,
+                  ),
                   const SizedBox(height: 10),
                   MetricsPanel(controller: controller, isCompact: true),
                   const SizedBox(height: 10),

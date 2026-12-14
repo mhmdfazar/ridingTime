@@ -137,7 +137,41 @@ class AStarMetrics {
   final double networkCoverageRatio;
 }
 
-/// Hasil lengkap komputasi pencarian jalur A* pada peta geografis Kota & Kab. Serang.
+/// Kandidat rute hasil evaluasi A* untuk tabel perbandingan (Rute Optimal vs Rute Alternatif).
+@immutable
+class RouteAlternativeCandidate {
+  const RouteAlternativeCandidate({
+    required this.id,
+    required this.title,
+    required this.routeTypeLabel,
+    required this.nodePath,
+    required this.edgePath,
+    required this.polylinePoints,
+    required this.totalDistanceKm,
+    required this.estimatedMinutes,
+    required this.fScore,
+    required this.usesJalanTikus,
+    required this.usesOneWay,
+    required this.isPrimaryOptimal,
+    required this.comparisonReason,
+  });
+
+  final String id;
+  final String title;
+  final String routeTypeLabel;
+  final List<String> nodePath;
+  final List<String> edgePath;
+  final List<LatLng> polylinePoints;
+  final double totalDistanceKm;
+  final double estimatedMinutes;
+  final double fScore;
+  final bool usesJalanTikus;
+  final bool usesOneWay;
+  final bool isPrimaryOptimal;
+  final String comparisonReason;
+}
+
+/// Hasil lengkap komputasi pencarian jalur A* pada peta geografis Pulau Jawa, DKI Jakarta, & Banten.
 @immutable
 class AStarResult {
   const AStarResult({
@@ -154,6 +188,15 @@ class AStarResult {
     this.alternativeEdgePath = const [],
     this.alternativeEstimatedMinutes,
     this.alternativeDistanceKm,
+    this.routeCandidates = const [],
+    this.usesJalanTikus = false,
+    this.usesOneWay = false,
+    this.hasNoRoadAccess = false,
+    this.isCompletelyOffRoad = false,
+    this.offRoadWarningMessage,
+    this.walkingConnectorPoints = const [],
+    this.originWalkingConnectorPoints = const [],
+    this.isSnappingPending = false,
   });
 
   final bool found;
@@ -178,25 +221,65 @@ class AStarResult {
   /// Panduan belokan demi belokan di sepanjang rute aktif.
   final List<TurnInstruction> turnInstructions;
 
-  /// Jalur alternatif pembanding.
+  /// Jalur alternatif pembanding utama.
   final List<String> alternativeNodePath;
   final List<String> alternativeEdgePath;
   final double? alternativeEstimatedMinutes;
   final double? alternativeDistanceKm;
 
+  /// Daftar lengkap rute optimal + 1-2 rute alternatif pembanding untuk panel analisis.
+  final List<RouteAlternativeCandidate> routeCandidates;
+
+  /// Bernilai true jika jalur optimal memanfaatkan ruas Jalan Tikus khusus motor.
+  final bool usesJalanTikus;
+
+  /// Bernilai true jika jalur optimal melewati ruas yang menerapkan aturan 1 arah.
+  final bool usesOneWay;
+
+  /// Bernilai true jika tujuan atau awal berada di luar jaringan jalan kendaraan
+  /// (misalnya laut, gunung, hutan, atau area terisolasi tanpa jalur motor).
+  final bool hasNoRoadAccess;
+
+  /// Bernilai true jika tidak ada ruas jalan kendaraan yang bisa ditempuh sama sekali
+  /// sehingga seluruh jalur ditampilkan sebagai titik-titik seperti jalur jalan kaki.
+  final bool isCompletelyOffRoad;
+
+  /// Pesan peringatan yang ditampilkan pada peta & panel detail ketika tidak ada jalur kendaraan.
+  final String? offRoadWarningMessage;
+
+  /// Segmen jalur titik-titik (gaya jalan kaki Google Maps) dari titik jalan terakhir
+  /// menuju tujuan tanpa jalan (atau langsung Start → Goal saat tidak ada jalur sama sekali).
+  final List<LatLng> walkingConnectorPoints;
+
+  /// Segmen jalur titik-titik dari titik awal tanpa jalan menuju ruas jalan terdekat.
+  final List<LatLng> originWalkingConnectorPoints;
+
+  /// Bernilai true sementara geometri jalan raya asli OSRM masih diselaraskan secara asinkron.
+  final bool isSnappingPending;
+
   bool get hasAlternative =>
       alternativeNodePath.length >= 2 && alternativeEdgePath.isNotEmpty;
 
-  /// Mengembalikan salinan [AStarResult] dengan daftar titik polyline baru
-  /// (misalnya geometri jalan nyata hasil OSRM) tanpa mengubah hasil evaluasi A*.
-  AStarResult copyWithPolyline(List<LatLng> nextPolylinePoints) {
+  /// Mengembalikan salinan [AStarResult] dengan pembaruan bidang terpilih tanpa
+  /// mengubah hasil evaluasi A* inti.
+  AStarResult copyWith({
+    List<LatLng>? polylinePoints,
+    bool? hasNoRoadAccess,
+    bool? isCompletelyOffRoad,
+    String? offRoadWarningMessage,
+    List<LatLng>? walkingConnectorPoints,
+    List<LatLng>? originWalkingConnectorPoints,
+    bool? isSnappingPending,
+  }) {
     return AStarResult(
       found: found,
       originNodeId: originNodeId,
       destinationNodeId: destinationNodeId,
       nodePath: nodePath,
       edgePath: edgePath,
-      polylinePoints: List<LatLng>.unmodifiable(nextPolylinePoints),
+      polylinePoints: polylinePoints != null
+          ? List<LatLng>.unmodifiable(polylinePoints)
+          : this.polylinePoints,
       steps: steps,
       metrics: metrics,
       turnInstructions: turnInstructions,
@@ -204,6 +287,25 @@ class AStarResult {
       alternativeEdgePath: alternativeEdgePath,
       alternativeEstimatedMinutes: alternativeEstimatedMinutes,
       alternativeDistanceKm: alternativeDistanceKm,
+      routeCandidates: routeCandidates,
+      usesJalanTikus: usesJalanTikus,
+      usesOneWay: usesOneWay,
+      hasNoRoadAccess: hasNoRoadAccess ?? this.hasNoRoadAccess,
+      isCompletelyOffRoad: isCompletelyOffRoad ?? this.isCompletelyOffRoad,
+      offRoadWarningMessage:
+          offRoadWarningMessage ?? this.offRoadWarningMessage,
+      walkingConnectorPoints: walkingConnectorPoints != null
+          ? List<LatLng>.unmodifiable(walkingConnectorPoints)
+          : this.walkingConnectorPoints,
+      originWalkingConnectorPoints: originWalkingConnectorPoints != null
+          ? List<LatLng>.unmodifiable(originWalkingConnectorPoints)
+          : this.originWalkingConnectorPoints,
+      isSnappingPending: isSnappingPending ?? this.isSnappingPending,
     );
+  }
+
+  /// Mengembalikan salinan [AStarResult] dengan daftar titik polyline baru.
+  AStarResult copyWithPolyline(List<LatLng> nextPolylinePoints) {
+    return copyWith(polylinePoints: nextPolylinePoints);
   }
 }

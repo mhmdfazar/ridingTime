@@ -1333,3 +1333,110 @@ const List<(String, String, int, String, String)> kSerangOsmEdges = [
   ('n_osm_474', 'n_ciruas', 0, 'Jalan Raya Serang Jakarta', r'zpkd@wdlgSGdA'),
   ('n_osm_474', 'n_osm_475', 0, 'Jalan Raya Serang Jakarta', r'zpkd@wdlgSd@mMt@mm@p@uG'),
 ];
+
+/// Peta aturan **Jalan Satu Arah (One-Way)** nyata OpenStreetMap Kota Serang
+/// yang terverifikasi strongly-connected (505/505 simpul & 702/702 pasang Goal State
+/// tetap terjangkau tanpa jebakan jalan buntu).
+///
+/// Nilai:
+/// - `1`  : satu arah maju (`fromNodeId -> toNodeId`)
+/// - `-1` : satu arah balik (`toNodeId -> fromNodeId`)
+const Map<String, int> kSerangOneWayEdgeDirections = <String, int>{
+  // 1. Kawasan Mall of Serang / Ciceri & Putar Balik 1 Arah (Jl. Jend. Sudirman)
+  'e_osm_9_n_osm_2-n_osm_97': -1,
+  'e_osm_7_n_osm_2-n_ciceri': 1,
+  'e_osm_10_n_ciceri-n_osm_3': 1,
+  'e_osm_11_n_osm_3-n_osm_459': 1,
+  'e_osm_12_n_osm_3-n_osm_129': 1,
+  'e_osm_280_n_osm_129-n_osm_459': -1,
+  'e_osm_281_n_osm_129-n_osm_130': 1,
+  'e_osm_202_n_osm_95-n_osm_130': -1, // Putar balik 1 arah Mall of Serang
+  'e_osm_200_n_osm_95-n_osm_451': -1,
+  'e_osm_201_n_osm_95-n_osm_96': 1,
+  'e_osm_8_n_osm_2-n_osm_96': -1,
+  'e_osm_172_n_osm_81-n_osm_96': -1,
+  'e_osm_173_n_osm_81-n_osm_127': 1,
+  'e_osm_282_n_osm_130-n_osm_469': 1,
+
+  // 2. Koridor 2 Lajur Jl. Jenderal Ahmad Yani (Alun-Alun <-> SMAN 1 <-> Ciceri)
+  'e_osm_540_n_osm_259-n_osm_262': -1,
+  'e_osm_382_n_osm_174-n_osm_259': -1,
+  'e_osm_383_n_osm_174-n_osm_312': 1,
+  'e_osm_214_n_osm_101-n_osm_312': -1,
+  'e_osm_216_n_osm_101-n_osm_263': 1,
+  'e_osm_544_n_osm_263-n_sman1': 1,
+  'e_osm_534_n_osm_253-n_sman1': -1,
+  'e_osm_533_n_osm_253-n_osm_260': 1,
+  'e_osm_205_n_osm_97-n_osm_260': -1,
+  'e_osm_277_n_osm_127-n_osm_128': 1,
+  'e_osm_249_n_osm_116-n_osm_128': -1,
+  'e_osm_243_n_osm_114-n_osm_116': -1,
+  'e_osm_244_n_osm_114-n_osm_245': 1,
+  'e_osm_517_n_osm_245-n_osm_246': 1,
+
+  // 3. Kawasan Lingkar Alun-Alun Kota Serang (searah jarum jam) & Pusat Kota
+  'e_osm_520_n_osm_246-n_osm_259': -1,
+  'e_osm_539_n_osm_259-n_osm_305': -1,
+  'e_osm_518_n_osm_246-n_osm_304': 1,
+  'e_osm_609_n_osm_304-n_alun_alun': 1,
+  'e_osm_14_n_osm_4-n_alun_alun': -1,
+  'e_osm_607_n_osm_303-n_osm_305': -1,
+  'e_osm_608_n_osm_303-n_osm_306': 1,
+  'e_osm_13_n_osm_4-n_osm_134': 1,
+  'e_osm_290_n_osm_134-n_osm_135': 1,
+  'e_osm_293_n_osm_135-n_osm_136': 1,
+  'e_osm_294_n_osm_136-n_osm_137': 1,
+  'e_osm_611_n_osm_306-n_osm_307': 1,
+  'e_osm_612_n_osm_307-n_osm_308': 1,
+  'e_osm_605_n_osm_302-n_osm_308': -1,
+  'e_osm_296_n_osm_137-n_osm_302': 1,
+  'e_osm_219_n_osm_102-n_osm_302': -1,
+  'e_osm_217_n_osm_102-n_osm_125': 1,
+  'e_osm_610_n_osm_305-n_osm_311': 1,
+  'e_osm_616_n_osm_311-n_osm_431': 1,
+  'e_osm_221_n_osm_103-n_osm_431': -1,
+  'e_osm_220_n_osm_103-n_osm_261': 1,
+  'e_osm_541_n_osm_261-n_osm_262': 1,
+  'e_osm_543_n_osm_262-n_osm_311': 1,
+  'e_osm_228_n_osm_106-n_osm_311': -1,
+  'e_osm_229_n_osm_106-n_osm_107': 1,
+  'e_osm_230_n_osm_107-n_osm_108': 1,
+  'e_osm_232_n_osm_108-n_osm_109': 1,
+  'e_osm_227_n_osm_106-n_osm_109': -1,
+  'e_osm_231_n_osm_107-n_osm_307': 1,
+  'e_osm_292_n_osm_135-n_osm_307': -1,
+  'e_osm_295_n_osm_136-n_osm_308': 1,
+  'e_osm_233_n_osm_108-n_osm_308': -1,
+  'e_osm_234_n_osm_109-n_osm_431': 1,
+  'e_osm_542_n_osm_261-n_osm_431': -1,
+  'e_osm_211_n_osm_100-n_osm_101': -1,
+  'e_osm_212_n_osm_100-n_osm_104': 1,
+  'e_osm_222_n_osm_104-n_osm_105': 1,
+  'e_osm_224_n_osm_105-n_osm_131': 1,
+  'e_osm_284_n_osm_131-n_osm_262': 1,
+  'e_osm_283_n_osm_131-n_osm_261': 1,
+};
+
+/// Label nama jalan ramah dibaca untuk ruas satu arah khusus tanpa nama di OSM
+/// (Putar Balik Mall of Serang & Lingkar Alun-Alun Kota Serang).
+const Map<String, String> kSerangNamedOneWayLabels = <String, String>{
+  'e_osm_202_n_osm_95-n_osm_130': 'Putar Balik Mall of Serang',
+  'e_osm_7_n_osm_2-n_ciceri': 'Lingkar Mall of Serang',
+  'e_osm_10_n_ciceri-n_osm_3': 'Lingkar Mall of Serang',
+  'e_osm_12_n_osm_3-n_osm_129': 'Lingkar Mall of Serang',
+  'e_osm_281_n_osm_129-n_osm_130': 'Lingkar Mall of Serang',
+  'e_osm_8_n_osm_2-n_osm_96': 'Akses Masuk Mall of Serang',
+  'e_osm_518_n_osm_246-n_osm_304': 'Lingkar Timur Alun-Alun Serang',
+  'e_osm_609_n_osm_304-n_alun_alun': 'Lingkar Timur Alun-Alun Serang',
+  'e_osm_14_n_osm_4-n_alun_alun': 'Lingkar Timur Alun-Alun Serang',
+  'e_osm_607_n_osm_303-n_osm_305': 'Lingkar Alun-Alun Serang',
+  'e_osm_608_n_osm_303-n_osm_306': 'Lingkar Alun-Alun Serang',
+  'e_osm_610_n_osm_305-n_osm_311': 'Lingkar Utara Alun-Alun Serang',
+  'e_osm_611_n_osm_306-n_osm_307': 'Lingkar Selatan Alun-Alun Serang',
+  'e_osm_612_n_osm_307-n_osm_308': 'Lingkar Selatan Alun-Alun Serang',
+  'e_osm_605_n_osm_302-n_osm_308': 'Lingkar Barat Alun-Alun Serang',
+  'e_osm_229_n_osm_106-n_osm_107': 'Bundaran Tengah Alun-Alun Serang',
+  'e_osm_230_n_osm_107-n_osm_108': 'Bundaran Tengah Alun-Alun Serang',
+  'e_osm_232_n_osm_108-n_osm_109': 'Bundaran Tengah Alun-Alun Serang',
+  'e_osm_227_n_osm_106-n_osm_109': 'Bundaran Tengah Alun-Alun Serang',
+};

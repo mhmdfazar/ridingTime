@@ -11,6 +11,7 @@ import '../../models/ride_state.dart';
 import '../../models/road_network.dart';
 import '../common/glow_button.dart';
 import 'astar_explanation_sheet.dart';
+import 'route_analysis_section.dart';
 import 'waypoint_list_panel.dart';
 
 /// Kartu ringkas rumus penyelesaian A* untuk mode Peta Kota yang menampilkan
@@ -550,6 +551,11 @@ class _DynamicAStarGraphDashboardState
             SizedBox(height: 510, child: graphCard),
             const SizedBox(height: 12),
             formulaCard,
+            const SizedBox(height: 12),
+            RouteDecisionAnalysisSection(
+              controller: widget.controller,
+              isCompact: true,
+            ),
           ],
         ),
       );
@@ -575,7 +581,19 @@ class _DynamicAStarGraphDashboardState
                 const SizedBox(width: 14),
                 Expanded(
                   flex: 5,
-                  child: SingleChildScrollView(child: formulaCard),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        formulaCard,
+                        const SizedBox(height: 12),
+                        RouteDecisionAnalysisSection(
+                          controller: widget.controller,
+                          isCompact: widget.isMedium,
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -1597,6 +1615,41 @@ class _MapThemedDynamicGraphPainter extends CustomPainter {
             ..strokeCap = StrokeCap.round
             ..strokeJoin = StrokeJoin.round,
         );
+      }
+
+      // Panah arah untuk ruas satu arah (one-way) pada Graf A*
+      if (edge.oneWay != OneWayDirection.none && curvePts.length >= 2) {
+        final directedPts = edge.oneWay == OneWayDirection.reverse
+            ? curvePts.reversed.toList(growable: false)
+            : curvePts;
+        final arrowIdx = ((directedPts.length - 1) * 0.62)
+            .round()
+            .clamp(0, directedPts.length - 2);
+        final aPt = directedPts[arrowIdx];
+        final bPt = directedPts[arrowIdx + 1];
+        final angle = math.atan2(bPt.dy - aPt.dy, bPt.dx - aPt.dx);
+        final tip = Offset((aPt.dx + bPt.dx) / 2, (aPt.dy + bPt.dy) / 2);
+        const arrowLen = 6.5;
+        final arrowColor = isOptimal
+            ? palette.statusSuccess
+            : (palette.isDark
+                  ? const Color(0xFFA78BFA)
+                  : const Color(0xFF7C3AED));
+        final arrowPath = Path()
+          ..moveTo(
+            tip.dx + math.cos(angle) * arrowLen,
+            tip.dy + math.sin(angle) * arrowLen,
+          )
+          ..lineTo(
+            tip.dx + math.cos(angle + 2.45) * arrowLen,
+            tip.dy + math.sin(angle + 2.45) * arrowLen,
+          )
+          ..lineTo(
+            tip.dx + math.cos(angle - 2.45) * arrowLen,
+            tip.dy + math.sin(angle - 2.45) * arrowLen,
+          )
+          ..close();
+        canvas.drawPath(arrowPath, Paint()..color = arrowColor);
       }
 
       // Label bobot km ditempatkan rapi di tengah kurva tanpa bertabrakan dengan label simpul

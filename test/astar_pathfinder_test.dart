@@ -5,10 +5,15 @@ import 'package:riding_time/engine/astar_pathfinder.dart';
 import 'package:riding_time/engine/dynamic_astar_graph.dart';
 import 'package:riding_time/engine/map_generator.dart';
 import 'package:riding_time/engine/min_heap.dart';
+import 'package:riding_time/engine/offroad_detector.dart';
 import 'package:riding_time/engine/pdf_astar_solver.dart';
 import 'package:riding_time/models/ride_state.dart';
 import 'package:riding_time/models/road_network.dart';
+import 'package:riding_time/models/waypoint.dart';
 import 'package:riding_time/services/history_storage.dart';
+import 'package:riding_time/services/osrm_route_service.dart';
+import 'package:riding_time/services/place_search_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 RoadNetworkMap _buildTestGraph({
   required List<RoadNode> nodes,
@@ -21,6 +26,10 @@ RoadNetworkMap _buildTestGraph({
 }
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+  });
+
   group('MinHeap & Haversine Distance', () {
     test('pops elements in ascending priority order', () {
       final heap = MinHeap<int>((a, b) => a.compareTo(b));
@@ -417,6 +426,298 @@ void main() {
         closeTo(ctrl.activeResult!.metrics.totalDistanceKm, 1e-6),
       );
       expect(ctrl.activeRouteDistanceKm, greaterThan(25.0));
+    });
+
+    test('respects one-way street directions in A* pathfinder and NavigationController obstacle mode', () {
+      const nA = RoadNode(id: 'A', position: LatLng(-6.1180, 106.1540));
+      const nB = RoadNode(id: 'B', position: LatLng(-6.1180, 106.1640));
+      const nC = RoadNode(id: 'C', position: LatLng(-6.1220, 106.1590));
+
+      final map = _buildTestGraph(
+        nodes: const [nA, nB, nC],
+        edges: [
+          RoadEdge(
+            id: 'e_ab_oneway_rev',
+            fromNodeId: 'A',
+            toNodeId: 'B',
+            roadClass: RoadClass.arterial,
+            traffic: RoadTraffic.lancar,
+            geometry: [nA.position, nB.position],
+            oneWay: OneWayDirection.reverse, // Hanya B -> A
+          ),
+          RoadEdge(
+            id: 'e_ac',
+            fromNodeId: 'A',
+            toNodeId: 'C',
+            roadClass: RoadClass.avenue,
+            traffic: RoadTraffic.lancar,
+            geometry: [nA.position, nC.position],
+          ),
+          RoadEdge(
+            id: 'e_cb',
+            fromNodeId: 'C',
+            toNodeId: 'B',
+            roadClass: RoadClass.avenue,
+            traffic: RoadTraffic.lancar,
+            geometry: [nC.position, nB.position],
+          ),
+        ],
+      );
+
+      final aToB = pathfinder.findPath(
+        map: map,
+        originNodeId: 'A',
+        destinationNodeId: 'B',
+      );
+      expect(aToB.found, isTrue);
+      expect(aToB.nodePath, ['A', 'C', 'B']);
+
+      final bToA = pathfinder.findPath(
+        map: map,
+        originNodeId: 'B',
+        destinationNodeId: 'A',
+      );
+      expect(bToA.found, isTrue);
+      expect(bToA.nodePath, ['B', 'A']);
+
+      // Uji integrasi di NavigationController: pencarian "alun2", mode 1 arah, & mode bersih.
+      final ctrl = NavigationController(storage: HistoryStorage.memory());
+      addTearDown(ctrl.dispose);
+
+      ctrl.setSearchQuery('alun2');
+      expect(
+        ctrl.filteredSearchWaypoints.any((w) => w.nodeId == 'n_alun_alun'),
+        isTrue,
+      );
+      ctrl.clearSearchFilters();
+
+      // Mode edit hambatan tidak memaksa Mode 1 Arah; Mode 1 Arah diatur terpusat lewat Pengaturan.
+      expect(ctrl.isOneWayMode, isFalse);
+      ctrl.toggleEditObstaclesMode();
+      expect(ctrl.isEditObstaclesMode, isTrue);
+      expect(ctrl.isOneWayMode, isFalse);
+
+      // Aktifkan Mode 1 Arah dari pengaturan controller.
+      ctrl.setOneWayMode(true);
+      expect(ctrl.isOneWayMode, isTrue);
+      expect(ctrl.activeOneWayEdgeCount, greaterThanOrEqualTo(60));
+
+      // Preset Mall of Serang -> Alun-Alun wajib lewat putar balik 1 arah Mall.
+      ctrl.selectPresetRoute('n_ciceri', 'n_alun_alun', enableOneWay: true);
+      expect(ctrl.activeResult?.found, isTrue);
+      expect(
+        ctrl.activeResult!.edgePath,
+        contains('e_osm_202_n_osm_95-n_osm_130'),
+      );
+
+      // Mode bersih mematikan 1 arah & mengembalikan ke rute 2 arah, lalu pulih saat dimatikan.
+      ctrl.setNoObstaclesMode(true);
+      expect(ctrl.isOneWayMode, isFalse);
+      expect(ctrl.activeOneWayEdgeCount, 0);
+      expect(
+        ctrl.activeResult!.edgePath,
+        isNot(contains('e_osm_202_n_osm_95-n_osm_130')),
+      );
+
+      ctrl.setNoObstaclesMode(false);
+      expect(ctrl.isOneWayMode, isTrue);
+      expect(ctrl.activeOneWayEdgeCount, greaterThanOrEqualTo(60));
+    });
+
+    test('persists Mode 1 Arah & Jalan Tikus settings, supports free Start/Goal, Swap, custom Java place, and PlaceSearchService categories', () async {
+      final sharedStorage = HistoryStorage.memory();
+      final ctrl1 = NavigationController(storage: sharedStorage);
+      await ctrl1.storageReady;
+
+      // 1. Uji persistensi Mode 1 Arah & Jalan Tikus melalui SharedPreferences.
+      ctrl1.setOneWayMode(true);
+      ctrl1.setJalanTikusMode(true);
+      expect(ctrl1.isOneWayMode, isTrue);
+      expect(ctrl1.isJalanTikusMode, isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      // 2. Uji bebas pilih Start State, Goal State, dan Swap Start <-> Goal.
+      final jakartaWp = ctrl1.waypoints.firstWhere(
+        (w) => w.nodeId == 'n_jakarta',
+      );
+      final bandungWp = ctrl1.waypoints.firstWhere(
+        (w) => w.nodeId == 'n_bandung',
+      );
+      ctrl1.setOriginWaypoint(jakartaWp);
+      ctrl1.selectWaypoint(bandungWp);
+      expect(ctrl1.riderOriginNodeId, 'n_jakarta');
+      expect(ctrl1.selectedWaypoint?.nodeId, 'n_bandung');
+      expect(ctrl1.activeResult?.found, isTrue);
+
+      ctrl1.swapOriginAndDestination();
+      expect(ctrl1.riderOriginNodeId, 'n_bandung');
+      expect(ctrl1.selectedWaypoint?.nodeId, 'n_jakarta');
+      expect(ctrl1.activeResult?.found, isTrue);
+
+      // 3. Uji lokasi acak real-time se-Pulau Jawa (mis. Stasiun Depok Baru) langsung dipetakan & dihitung A*.
+      const customDepok = PlaceSearchResult(
+        id: 'test_depok',
+        name: 'Stasiun Depok Baru',
+        subtitle: 'Depok, Jawa Barat',
+        position: LatLng(-6.3905, 106.8216),
+        category: WaypointCategory.transit,
+        categoryBadge: 'Transportasi',
+        source: 'photon',
+      );
+      ctrl1.setCustomPlaceAsDestination(customDepok);
+      expect(ctrl1.selectedWaypoint?.name, 'Stasiun Depok Baru');
+      expect(ctrl1.activeResult?.found, isTrue);
+      expect(ctrl1.activeResult!.routeCandidates, isNotEmpty);
+
+      // 4. Uji klasifikasi kategori otomatis PlaceSearchService.
+      expect(
+        PlaceSearchService.classifyPlace(
+          name: 'Jl. Margonda Raya',
+          subtitle: 'Depok, Jawa Barat',
+          osmKey: 'highway',
+          osmValue: 'primary',
+        ).$1,
+        WaypointCategory.road,
+      );
+      expect(
+        PlaceSearchService.classifyPlace(
+          name: 'Perumahan Taman Graha Asri',
+          subtitle: 'Kota Serang, Banten',
+          osmKey: 'place',
+          osmValue: 'neighbourhood',
+        ).$1,
+        WaypointCategory.residential,
+      );
+      expect(
+        PlaceSearchService.classifyPlace(
+          name: 'Universitas Indonesia',
+          subtitle: 'Depok, Jawa Barat',
+          osmKey: 'amenity',
+          osmValue: 'university',
+        ).$1,
+        WaypointCategory.campus,
+      );
+      expect(
+        PlaceSearchService.classifyPlace(
+          name: 'SMAN 1 Bandung',
+          subtitle: 'Bandung, Jawa Barat',
+          osmKey: 'amenity',
+          osmValue: 'school',
+        ).$1,
+        WaypointCategory.school,
+      );
+      expect(
+        PlaceSearchService.classifyPlace(
+          name: 'Stasiun Gambir',
+          subtitle: 'Jakarta Pusat, DKI Jakarta',
+          osmKey: 'railway',
+          osmValue: 'station',
+        ).$1,
+        WaypointCategory.transit,
+      );
+      expect(
+        PlaceSearchService.classifyPlace(
+          name: 'RSUP Dr. Hasan Sadikin',
+          subtitle: 'Bandung, Jawa Barat',
+          osmKey: 'amenity',
+          osmValue: 'hospital',
+        ).$1,
+        WaypointCategory.hospital,
+      );
+
+      // 5. Uji persistensi penuh (Mode 1 Arah, Jalan Tikus, kecepatan, panel, & lokasi kustom UNPAM).
+      ctrl1.setSearchSpeed(SearchSpeed.fast);
+      ctrl1.setSimulationSpeed(SimulationSpeed.x2);
+      ctrl1.setNotificationsEnabled(false);
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      ctrl1.dispose();
+
+      // Buka ulang controller baru dan pastikan seluruh data & pengaturan tetap tersimpan.
+      final ctrl2 = NavigationController(storage: sharedStorage);
+      await ctrl2.storageReady;
+      expect(ctrl2.isOneWayMode, isTrue);
+      expect(ctrl2.isJalanTikusMode, isTrue);
+      expect(ctrl2.searchSpeed, SearchSpeed.fast);
+      expect(ctrl2.simulationSpeed, SimulationSpeed.x2);
+      expect(ctrl2.notificationsEnabled, isFalse);
+      expect(ctrl2.customWaypoint?.name, 'Stasiun Depok Baru');
+
+      // 6. Uji pencarian instan lengkap (FIKES UNIBA, kampus, daerah, laut, gunung) & deteksi tanpa jalur.
+      final fikesHits = PlaceSearchService.searchInstantCatalog('fikes uniba');
+      expect(fikesHits, isNotEmpty);
+      expect(fikesHits.first.name.toLowerCase(), contains('fikes'));
+      expect(fikesHits.first.name.toLowerCase(), contains('uniba'));
+
+      final fikesOnlyHits = PlaceSearchService.searchInstantCatalog('fikes');
+      expect(fikesOnlyHits, isNotEmpty);
+
+      final unpamHits = PlaceSearchService.searchInstantCatalog('unpam');
+      expect(unpamHits.length, greaterThanOrEqualTo(3));
+      expect(
+        unpamHits.any((p) => p.name.toLowerCase().contains('serang')),
+        isTrue,
+      );
+      expect(
+        unpamHits.any((p) => p.name.toLowerCase().contains('pamulang')),
+        isTrue,
+      );
+
+      // Uji parsing koordinat langsung & tautan Google Maps.
+      final parsedCoord = PlaceSearchService.tryParseDirectCoordinate(
+        'https://maps.google.com/?q=-6.3445,106.7373',
+      );
+      expect(parsedCoord, isNotNull);
+      expect(parsedCoord!.position.latitude, closeTo(-6.3445, 1e-4));
+      expect(parsedCoord.position.longitude, closeTo(106.7373, 1e-4));
+
+      // Uji decoder polyline6 Valhalla tidak mengalami overflow pada lintang negatif Pulau Jawa.
+      final vPts = OsrmRouteService.decodePolyline6('v{_jI{vqfS?`A');
+      expect(vPts.length, 2);
+      expect(vPts.first.latitude.isFinite, isTrue);
+      expect(vPts.first.longitude.isFinite, isTrue);
+
+      // Uji deteksi area tanpa jalan (Laut Jawa, Selat Sunda, Gunung Merapi, Pulau Tunda)
+      // dan pastikan kota daratan pesisir tidak terkena false-positive.
+      expect(
+        OffRoadAreaDetector.detect(const LatLng(-5.55, 106.45), label: 'Laut Jawa').isOffRoad,
+        isTrue,
+      );
+      expect(
+        OffRoadAreaDetector.detect(const LatLng(-6.10, 105.55), label: 'Selat Sunda').isOffRoad,
+        isTrue,
+      );
+      expect(
+        OffRoadAreaDetector.detect(const LatLng(-7.5407, 110.4457), label: 'Puncak Gunung Merapi').isOffRoad,
+        isTrue,
+      );
+      expect(
+        OffRoadAreaDetector.detect(const LatLng(-6.1174, 106.1537), label: 'Alun-Alun Kota Serang').isOffRoad,
+        isFalse,
+      );
+      expect(
+        OffRoadAreaDetector.detect(const LatLng(-6.1754, 106.8272), label: 'Monas · Jakarta Pusat').isOffRoad,
+        isFalse,
+      );
+      expect(
+        OffRoadAreaDetector.detect(const LatLng(-6.12057, 106.19100), label: 'FIKES UNIBA').isOffRoad,
+        isFalse,
+      );
+
+      // Uji memilih tujuan Laut Jawa & Puncak Gunung Karang menghasilkan peringatan + jalur titik-titik.
+      final lautPlace = PlaceSearchService.searchInstantCatalog('laut jawa').first;
+      ctrl2.setCustomPlaceAsDestination(lautPlace);
+      expect(ctrl2.activeResult?.hasNoRoadAccess, isTrue);
+      expect(ctrl2.activeResult?.isCompletelyOffRoad, isTrue);
+      expect(ctrl2.activeResult?.offRoadWarningMessage, contains('Tidak ada jalur'));
+      expect(ctrl2.activeResult?.walkingConnectorPoints.length, greaterThanOrEqualTo(2));
+
+      final gunungPlace = PlaceSearchService.searchInstantCatalog('gunung karang').first;
+      ctrl2.setCustomPlaceAsDestination(gunungPlace);
+      expect(ctrl2.activeResult?.hasNoRoadAccess, isTrue);
+      expect(ctrl2.activeResult?.offRoadWarningMessage, contains('Tidak ada jalur'));
+      expect(ctrl2.activeResult?.walkingConnectorPoints.length, greaterThanOrEqualTo(2));
+
+      ctrl2.dispose();
     });
   });
 

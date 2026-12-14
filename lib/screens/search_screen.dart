@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../controllers/navigation_controller.dart';
 import '../core/theme/app_theme.dart';
+import '../models/ride_state.dart';
 import '../models/waypoint.dart';
+import '../services/place_search_service.dart';
 import '../widgets/common/floating_glass_navbar.dart';
 import '../widgets/common/glow_button.dart';
 import '../widgets/common/top_toast.dart';
@@ -23,6 +27,11 @@ class SearchScreen extends StatefulWidget {
 
 class _SearchScreenState extends State<SearchScreen> {
   late final TextEditingController _textController;
+  SearchPickTarget _pickTarget = SearchPickTarget.destination;
+  Timer? _debounce;
+  bool _isSearchingOnline = false;
+  List<PlaceSearchResult> _onlineResults = const [];
+  int _searchEpoch = 0;
 
   @override
   void initState() {
@@ -34,8 +43,52 @@ class _SearchScreenState extends State<SearchScreen> {
 
   @override
   void dispose() {
+    _debounce?.cancel();
     _textController.dispose();
     super.dispose();
+  }
+
+  void _handleQueryChanged(String value) {
+    widget.controller.setSearchQuery(value);
+    _debounce?.cancel();
+    final trimmed = value.trim();
+    if (trimmed.length < 2) {
+      setState(() {
+        _isSearchingOnline = false;
+        _onlineResults = const [];
+      });
+      return;
+    }
+    final instant = PlaceSearchService.searchInstantCatalog(trimmed);
+    setState(() {
+      _onlineResults = instant;
+      _isSearchingOnline = widget.controller.placeSearchService.enabled;
+    });
+    final epoch = ++_searchEpoch;
+    _debounce = Timer(const Duration(milliseconds: 360), () async {
+      final fetched = await widget.controller.placeSearchService.search(trimmed);
+      if (!mounted || epoch != _searchEpoch) return;
+      setState(() {
+        _onlineResults = fetched.isNotEmpty ? fetched : instant;
+        _isSearchingOnline = false;
+      });
+    });
+  }
+
+  void _selectLocalWaypoint(Waypoint wp) {
+    if (_pickTarget == SearchPickTarget.origin) {
+      widget.controller.setOriginWaypoint(wp, focusCamera: true, openMap: true);
+    } else {
+      widget.controller.openWaypointInMap(wp);
+    }
+  }
+
+  void _selectOnlinePlace(PlaceSearchResult place) {
+    if (_pickTarget == SearchPickTarget.origin) {
+      widget.controller.setCustomPlaceAsOrigin(place, openMap: true);
+    } else {
+      widget.controller.setCustomPlaceAsDestination(place, openMap: true);
+    }
   }
 
   @override
@@ -111,12 +164,30 @@ class _SearchScreenState extends State<SearchScreen> {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            'Mau riding kemana hari ini? Pilih Goal State di Kota & Kab. Serang atau buka graf penyelesaian A*.',
+                            'Pilih bebas Start State & Goal State atau cari nama jalan, komplek, sekolah, stasiun, & fasilitas umum se-Pulau Jawa.',
                             style: Theme.of(context).textTheme.bodyMedium
                                 ?.copyWith(color: palette.textMuted),
                           ),
-                          const SizedBox(height: 14),
-                          // Search Pill Field
+                          const SizedBox(height: 12),
+                          // Kartu Pemilih Bebas Start State <-> Goal State + Swap
+                          _StartGoalSelectorCard(
+                            originLabel: ctrl.activeOriginLabel,
+                            goalLabel:
+                                ctrl.selectedWaypoint?.name ??
+                                'Pilih Tujuan (Goal State)',
+                            activeTarget: _pickTarget,
+                            onSelectOriginTarget: () => setState(
+                              () => _pickTarget = SearchPickTarget.origin,
+                            ),
+                            onSelectGoalTarget: () => setState(
+                              () => _pickTarget = SearchPickTarget.destination,
+                            ),
+                            onSwap: ctrl.swapOriginAndDestination,
+                            onPickFromMap: () =>
+                                ctrl.setMapTapPickTarget(_pickTarget),
+                          ),
+                          const SizedBox(height: 12),
+                          // Search Pill Field (Real-Time Photon + Nominatim + Katalog Lokal)
                           Container(
                             decoration: BoxDecoration(
                               color: palette.cardBg,
@@ -124,7 +195,9 @@ class _SearchScreenState extends State<SearchScreen> {
                                 RidingRadius.pill,
                               ),
                               border: Border.all(
-                                color: palette.cardBorder,
+                                color: _pickTarget == SearchPickTarget.origin
+                                    ? palette.statusSuccess.withValues(alpha: 0.5)
+                                    : palette.cardBorder,
                                 width: 1.0,
                               ),
                               boxShadow: [
@@ -139,30 +212,47 @@ class _SearchScreenState extends State<SearchScreen> {
                             ),
                             child: TextField(
                               controller: _textController,
-                              onChanged: ctrl.setSearchQuery,
+                              onChanged: _handleQueryChanged,
                               style: Theme.of(context).textTheme.bodyLarge,
                               decoration: InputDecoration(
-                                hintText:
-                                    'Cari Goal State: Ciruas, Pakupatan, Anyer, kampus...',
+                                hintText: _pickTarget == SearchPickTarget.origin
+                                    ? 'Cari Titik Awal (Start): Jl., Perumahan, Stasiun, Kota...'
+                                    : 'Cari Tujuan (Goal): Alun-Alun, Monas, Bandung, Sekolah, Mall...',
                                 hintStyle: Theme.of(context)
                                     .textTheme
                                     .bodyMedium
                                     ?.copyWith(color: palette.textMuted),
                                 prefixIcon: Icon(
                                   Icons.search_rounded,
-                                  color: palette.textMuted,
+                                  color: _pickTarget == SearchPickTarget.origin
+                                      ? palette.statusSuccess
+                                      : palette.brandPrimary,
                                 ),
-                                suffixIcon: ctrl.searchQuery.isNotEmpty
-                                    ? IconButton(
-                                        tooltip: 'Hapus Pencarian',
-                                        onPressed: () => ctrl.setSearchQuery(''),
-                                        icon: Icon(
-                                          Icons.close_rounded,
-                                          size: 19,
-                                          color: palette.textMuted,
+                                suffixIcon: _isSearchingOnline
+                                    ? const Padding(
+                                        padding: EdgeInsets.all(13),
+                                        child: SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                          ),
                                         ),
                                       )
-                                    : null,
+                                    : (ctrl.searchQuery.isNotEmpty
+                                          ? IconButton(
+                                              tooltip: 'Hapus Pencarian',
+                                              onPressed: () {
+                                                _textController.clear();
+                                                _handleQueryChanged('');
+                                              },
+                                              icon: Icon(
+                                                Icons.close_rounded,
+                                                size: 19,
+                                                color: palette.textMuted,
+                                              ),
+                                            )
+                                          : null),
                                 border: InputBorder.none,
                                 contentPadding: const EdgeInsets.symmetric(
                                   horizontal: 16,
@@ -185,6 +275,7 @@ class _SearchScreenState extends State<SearchScreen> {
                                 ),
                                 const SizedBox(width: 8),
                                 for (final item in const [
+                                  (WaypointCategory.hub, 'Pusat'),
                                   (WaypointCategory.transit, 'Transit'),
                                   (WaypointCategory.campus, 'Kampus'),
                                   (WaypointCategory.school, 'Sekolah'),
@@ -265,7 +356,39 @@ class _SearchScreenState extends State<SearchScreen> {
                             onTap: ctrl.openAStarUOGraph,
                           ),
                           const SizedBox(height: 16),
-                          if (results.isEmpty)
+                          // Hasil Pencarian Real-Time Pulau Jawa (Photon / Nominatim OpenStreetMap)
+                          if (_onlineResults.isNotEmpty) ...[
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.public_rounded,
+                                  size: 16,
+                                  color: palette.brandPrimary,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    'Hasil Real-Time Pulau Jawa (${_onlineResults.length})',
+                                    style: Theme.of(context).textTheme.titleSmall
+                                        ?.copyWith(color: palette.brandPrimary),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            for (final place in _onlineResults) ...[
+                              _OnlinePlaceResultCard(
+                                place: place,
+                                pickTarget: _pickTarget,
+                                onTap: () => _selectOnlinePlace(place),
+                              ),
+                              const SizedBox(height: 9),
+                            ],
+                            const SizedBox(height: 8),
+                          ],
+                          if (results.isEmpty &&
+                              _onlineResults.isEmpty &&
+                              !_isSearchingOnline)
                             Container(
                               padding: const EdgeInsets.all(22),
                               decoration: BoxDecoration(
@@ -277,14 +400,14 @@ class _SearchScreenState extends State<SearchScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    'Goal State tidak ditemukan',
+                                    'Lokasi tidak ditemukan',
                                     style: Theme.of(context)
                                         .textTheme
                                         .titleMedium,
                                   ),
                                   const SizedBox(height: 4),
                                   Text(
-                                    'Coba kata kunci lain atau tampilkan kembali seluruh Goal State Kota & Kab. Serang.',
+                                    'Coba kata kunci nama jalan, perumahan, sekolah, stasiun, atau tampilkan rekomendasi utama Pulau Jawa.',
                                     style: Theme.of(context)
                                         .textTheme
                                         .bodyMedium
@@ -297,12 +420,15 @@ class _SearchScreenState extends State<SearchScreen> {
                                     backgroundColor: palette.brandPrimary,
                                     foregroundColor: palette.onBrandPrimary,
                                     enableGlow: false,
-                                    onPressed: ctrl.clearSearchFilters,
+                                    onPressed: () {
+                                      ctrl.clearSearchFilters();
+                                      setState(() => _onlineResults = const []);
+                                    },
                                   ),
                                 ],
                               ),
                             )
-                          else
+                          else if (results.isNotEmpty)
                             for (final wp in results) ...[
                               _SearchResultCard(
                                 waypoint: wp,
@@ -320,7 +446,7 @@ class _SearchScreenState extends State<SearchScreen> {
                                         : TopToastType.deleted,
                                   );
                                 },
-                                onOpenMap: () => ctrl.openWaypointInMap(wp),
+                                onOpenMap: () => _selectLocalWaypoint(wp),
                               ),
                               const SizedBox(height: 10),
                             ],
@@ -333,6 +459,288 @@ class _SearchScreenState extends State<SearchScreen> {
             );
           },
         ),
+      ),
+    );
+  }
+}
+
+class _StartGoalSelectorCard extends StatelessWidget {
+  const _StartGoalSelectorCard({
+    required this.originLabel,
+    required this.goalLabel,
+    required this.activeTarget,
+    required this.onSelectOriginTarget,
+    required this.onSelectGoalTarget,
+    required this.onSwap,
+    required this.onPickFromMap,
+  });
+
+  final String originLabel;
+  final String goalLabel;
+  final SearchPickTarget activeTarget;
+  final VoidCallback onSelectOriginTarget;
+  final VoidCallback onSelectGoalTarget;
+  final VoidCallback onSwap;
+  final VoidCallback onPickFromMap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: palette.cardBg,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: palette.cardBorder),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              children: [
+                _EndpointSlotRow(
+                  prefix: 'START',
+                  value: originLabel,
+                  dotColor: palette.statusSuccess,
+                  selected: activeTarget == SearchPickTarget.origin,
+                  onTap: onSelectOriginTarget,
+                ),
+                const SizedBox(height: 7),
+                _EndpointSlotRow(
+                  prefix: 'GOAL',
+                  value: goalLabel,
+                  dotColor: palette.brandPrimary,
+                  selected: activeTarget == SearchPickTarget.destination,
+                  onTap: onSelectGoalTarget,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Column(
+            children: [
+              Tooltip(
+                message: 'Tukar Start ↔ Goal',
+                child: InkWell(
+                  onTap: onSwap,
+                  borderRadius: BorderRadius.circular(12),
+                  child: Container(
+                    width: 40,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: palette.brandPrimary.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      Icons.swap_vert_rounded,
+                      size: 20,
+                      color: palette.brandPrimary,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Tooltip(
+                message: 'Pilih titik langsung di peta',
+                child: InkWell(
+                  onTap: onPickFromMap,
+                  borderRadius: BorderRadius.circular(12),
+                  child: Container(
+                    width: 40,
+                    height: 34,
+                    decoration: BoxDecoration(
+                      color: palette.cardAltBg,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      Icons.add_location_alt_rounded,
+                      size: 18,
+                      color: palette.textSecondary,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EndpointSlotRow extends StatelessWidget {
+  const _EndpointSlotRow({
+    required this.prefix,
+    required this.value,
+    required this.dotColor,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String prefix;
+  final String value;
+  final Color dotColor;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(11),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: selected
+              ? dotColor.withValues(alpha: palette.isDark ? 0.20 : 0.10)
+              : palette.cardAltBg,
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(
+            color: selected ? dotColor : Colors.transparent,
+            width: 1.2,
+          ),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 7),
+            Text(
+              prefix,
+              style: TextStyle(
+                fontSize: 9.5,
+                fontWeight: FontWeight.w800,
+                color: dotColor,
+                letterSpacing: 0.4,
+              ),
+            ),
+            const SizedBox(width: 7),
+            Expanded(
+              child: Text(
+                value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: palette.textPrimary,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _OnlinePlaceResultCard extends StatelessWidget {
+  const _OnlinePlaceResultCard({
+    required this.place,
+    required this.pickTarget,
+    required this.onTap,
+  });
+
+  final PlaceSearchResult place;
+  final SearchPickTarget pickTarget;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return HoverGlowContainer(
+      glowColor: place.accentColor,
+      backgroundColor: palette.cardBg,
+      borderColor: place.accentColor.withValues(alpha: 0.30),
+      borderRadius: const BorderRadius.all(Radius.circular(18)),
+      enableGlow: false,
+      padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+      onTap: onTap,
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: place.accentColor.withValues(alpha: 0.14),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(place.icon, size: 20, color: place.accentColor),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  place.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                    fontSize: 13.8,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  place.subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 5),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: place.accentColor.withValues(alpha: 0.13),
+                        borderRadius: BorderRadius.circular(RidingRadius.pill),
+                      ),
+                      child: Text(
+                        place.categoryBadge,
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                          color: place.accentColor,
+                        ),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: palette.cardAltBg,
+                        borderRadius: BorderRadius.circular(RidingRadius.pill),
+                      ),
+                      child: Text(
+                        pickTarget == SearchPickTarget.origin
+                            ? 'Set Start'
+                            : 'Set Tujuan',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: palette.brandPrimary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          Icon(Icons.chevron_right_rounded, color: palette.textMuted),
+        ],
       ),
     );
   }

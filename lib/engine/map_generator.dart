@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/road_network.dart';
 import '../models/waypoint.dart';
+import 'java_network_data.dart';
 import 'serang_osm_graph_data.dart';
 
 /// Hasil generasi graf jaringan jalan geografis nyata wilayah Kota Serang & Kabupaten Serang.
@@ -51,20 +52,31 @@ class MapGenerator {
         name == 'Jalan Penghubung Serang';
   }
 
+  static OneWayDirection _decodeOneWay(int? code) {
+    return switch (code) {
+      1 => OneWayDirection.forward,
+      -1 => OneWayDirection.reverse,
+      _ => OneWayDirection.none,
+    };
+  }
+
   static void _ensureDecoded() {
     if (_cachedOsmBaseMap != null && _cachedWaypoints != null) return;
 
     final nodeRoadNames = <String, Set<String>>{};
     final edges = <RoadEdge>[];
     for (int i = 0; i < kSerangOsmEdges.length; i++) {
-      final (fromId, toId, rcCode, roadName, encodedPoly) = kSerangOsmEdges[i];
+      final (fromId, toId, rcCode, rawRoadName, encodedPoly) = kSerangOsmEdges[i];
       final geom = decodeSerangPolyline(encodedPoly);
       if (geom.length < 2) continue;
+      final edgeId = 'e_osm_${i}_$fromId-$toId';
+      final roadName = kSerangNamedOneWayLabels[edgeId] ?? rawRoadName;
+      final defaultOneWay = _decodeOneWay(kSerangOneWayEdgeDirections[edgeId]);
       (nodeRoadNames[fromId] ??= <String>{}).add(roadName);
       (nodeRoadNames[toId] ??= <String>{}).add(roadName);
       edges.add(
         RoadEdge(
-          id: 'e_osm_${i}_$fromId-$toId',
+          id: edgeId,
           fromNodeId: fromId,
           toNodeId: toId,
           roadClass: _decodeRoadClass(rcCode),
@@ -74,6 +86,8 @@ class MapGenerator {
           // Sudah 100% geometri jalan raya non-tol OSM asli sehingga tidak perlu
           // re-snap OSRM yang rawan distorsi bobot atau melompat ke jalan tol.
           isOsrmSnapped: true,
+          oneWay: OneWayDirection.none,
+          defaultOneWay: defaultOneWay,
         ),
       );
     }
@@ -106,6 +120,65 @@ class MapGenerator {
       );
     }
     final nodeById = <String, RoadNode>{for (final n in nodes) n.id: n};
+
+    // Tambahkan simpul jaringan lintas Pulau Jawa (Banten, DKI Jakarta, Jabar, Jateng, DIY, Jatim).
+    for (final javaNode in kJavaBackboneNodes) {
+      if (!nodeById.containsKey(javaNode.id)) {
+        nodes.add(javaNode);
+        nodeById[javaNode.id] = javaNode;
+      }
+    }
+
+    // Tambahkan ruas arteri non-tol penghubung antar-kota Pulau Jawa.
+    for (final spec in kJavaBackboneEdgeSpecs) {
+      final (id, fromId, toId, roadName, mids) = spec;
+      final nFrom = nodeById[fromId];
+      final nTo = nodeById[toId];
+      if (nFrom == null || nTo == null) continue;
+      final geom = smoothCatmullRomPolyline(
+        [nFrom.position, ...mids, nTo.position],
+        samplesPerSegment: 4,
+      );
+      edges.add(
+        RoadEdge(
+          id: id,
+          fromNodeId: fromId,
+          toNodeId: toId,
+          roadClass: RoadClass.arterial,
+          traffic: RoadTraffic.lancar,
+          geometry: geom,
+          roadName: roadName,
+          // Belum di-snap ke geometri jalan nyata OSRM sehingga OSRM real-road
+          // akan otomatis menyelaraskannya agar rute tidak pernah keluar jalur.
+          isOsrmSnapped: false,
+        ),
+      );
+    }
+
+    // Tambahkan jalur pintas / gang tembus khusus motor (**Jalan Tikus**), yang
+    // hanya dibuka A* saat sakelar "Aktifkan Jalan Tikus" di Pengaturan aktif.
+    for (final spec in kSerangJalanTikusSpecs) {
+      final nFrom = nodeById[spec.fromNodeId];
+      final nTo = nodeById[spec.toNodeId];
+      if (nFrom == null || nTo == null) continue;
+      final geom = smoothCatmullRomPolyline(
+        [nFrom.position, ...spec.intermediatePoints, nTo.position],
+        samplesPerSegment: 4,
+      );
+      edges.add(
+        RoadEdge(
+          id: spec.id,
+          fromNodeId: spec.fromNodeId,
+          toNodeId: spec.toNodeId,
+          roadClass: RoadClass.alley,
+          traffic: RoadTraffic.lancar,
+          geometry: geom,
+          roadName: spec.roadName,
+          isOsrmSnapped: false,
+          isMotorcycleShortcut: true,
+        ),
+      );
+    }
 
     _cachedOsmBaseMap = RoadNetworkMap(
       center: SerangGeoBounds.center,
@@ -143,6 +216,13 @@ class MapGenerator {
         'Kab. Serang · Kawasan Wisata Anyer',
         WaypointCategory.park,
         Color(0xFF047857),
+      ),
+      (
+        'n_alun_alun',
+        'Alun-Alun Kota Serang',
+        'Kota Serang · Pusat Kota',
+        WaypointCategory.hub,
+        Color(0xFF014BAA),
       ),
       (
         'n_ciceri',
@@ -300,7 +380,14 @@ class MapGenerator {
       ),
     ];
 
-    _cachedWaypoints = waypointDefs.map((def) {
+    // Hanya landmark representatif terpilih yang muncul secara default di peta
+    // agar tampilan peta tetap bersih, lega, dan tidak penuh pin.
+    const defaultMapVisibleNodeIds = <String>{
+      'n_alun_alun',
+      'n_ciceri',
+    };
+
+    final serangWaypoints = waypointDefs.map((def) {
       final (nodeId, name, district, cat, color) = def;
       final node = nodeById[nodeId]!;
       return Waypoint(
@@ -312,8 +399,30 @@ class MapGenerator {
         category: cat,
         trafficBadge: TrafficBadge.lancar,
         accentColor: color,
+        showOnDefaultMap: defaultMapVisibleNodeIds.contains(nodeId),
       );
-    }).toList(growable: false);
+    }).toList();
+
+    final javaWaypoints = kJavaMajorWaypointDefs.map((def) {
+      final (nodeId, name, district, cat, color, showOnMap) = def;
+      final node = nodeById[nodeId]!;
+      return Waypoint(
+        id: 'wp_$nodeId',
+        name: name,
+        district: district,
+        nodeId: nodeId,
+        position: node.position,
+        category: cat,
+        trafficBadge: TrafficBadge.lancar,
+        accentColor: color,
+        showOnDefaultMap: showOnMap,
+      );
+    }).toList();
+
+    _cachedWaypoints = List<Waypoint>.unmodifiable([
+      ...serangWaypoints,
+      ...javaWaypoints,
+    ]);
   }
 
   GeneratedRoadScenario generate({int? seed}) {

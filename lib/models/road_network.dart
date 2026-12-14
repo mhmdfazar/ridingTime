@@ -3,38 +3,81 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:latlong2/latlong.dart';
 
-/// Batas geografis dan konfigurasi kamera khusus wilayah Kota Serang & Kabupaten Serang.
+/// Batas geografis dan konfigurasi kamera mencakup seluruh **Pulau Jawa, DKI Jakarta, dan Banten**
+/// (Banten, DKI Jakarta, Jawa Barat, Jawa Tengah, DI Yogyakarta, dan Jawa Timur).
 class SerangGeoBounds {
   const SerangGeoBounds._();
 
-  /// Titik pusat default: Alun-Alun Kota Serang.
+  /// Titik pusat awal default yang nyaman di wilayah Banten (Alun-Alun Kota Serang).
   static const LatLng center = LatLng(-6.1174, 106.1537);
 
-  /// Batas barat daya wilayah data Kota & Kabupaten Serang.
-  static const LatLng southWest = LatLng(-6.35, 105.82);
+  /// Titik pusat keseluruhan Pulau Jawa untuk tombol lihat penuh.
+  static const LatLng javaCenter = LatLng(-7.30, 109.85);
 
-  /// Batas timur laut wilayah data Kota & Kabupaten Serang.
-  static const LatLng northEast = LatLng(-5.90, 106.45);
+  /// Batas barat daya wilayah utama Pulau Jawa, DKI Jakarta, dan Banten.
+  static const LatLng southWest = LatLng(-8.95, 105.05);
 
-  /// Batas geser kamera yang lebih lega agar titik pinggir seperti Pulo Ampel,
-  /// Anyer, Cikande, dan Pamarayan bisa digeser ke tengah layar (tidak tertutup header/sheet).
-  static const LatLng cameraSouthWest = LatLng(-6.75, 105.40);
-  static const LatLng cameraNorthEast = LatLng(-5.50, 106.90);
+  /// Batas timur laut wilayah utama Pulau Jawa, DKI Jakarta, dan Banten.
+  static const LatLng northEast = LatLng(-5.75, 114.65);
 
-  static const double initialZoom = 13.5;
-  static const double minZoom = 9.0;
+  /// Batas geser kamera yang lega ke atas, bawah, kiri, & kanan (mencakup
+  /// Laut Jawa, Selat Sunda, Samudra Hindia, hingga ujung timur Jawa–Bali).
+  static const LatLng cameraSouthWest = LatLng(-11.80, 101.80);
+  static const LatLng cameraNorthEast = LatLng(-3.20, 117.80);
+
+  /// Batas validasi ketat untuk mencegah `LatLngBounds` crash pada `PolylineLayer` & `MarkerLayer`
+  /// sekaligus mengizinkan ketukan pada area perairan/laut sekitar Jawa untuk peringatan tanpa jalur.
+  static const double validMinLat = -12.2;
+  static const double validMaxLat = -2.8;
+  static const double validMinLng = 101.0;
+  static const double validMaxLng = 118.5;
+
+  static const double initialZoom = 13.0;
+  static const double minZoom = 5.0;
   static const double maxZoom = 18.5;
 
   /// Jari-jari bumi rata-rata (kilometer) untuk rumus jarak Haversine.
   static const double earthRadiusKm = 6371.0;
 
+  /// Validasi ketat koordinat wilayah peta (`lat` -12.2..-2.8, `lng` 101.0..118.5, finite).
+  static bool isValidJavaCoord(LatLng point) {
+    return point.latitude.isFinite &&
+        point.longitude.isFinite &&
+        point.latitude >= validMinLat &&
+        point.latitude <= validMaxLat &&
+        point.longitude >= validMinLng &&
+        point.longitude <= validMaxLng;
+  }
+
+  /// Validasi daftar titik polyline sebelum dirender ke `FlutterMap`.
+  static bool isValidJavaPolyline(List<LatLng> points) {
+    if (points.length < 2) return false;
+    for (final p in points) {
+      if (!isValidJavaCoord(p)) return false;
+    }
+    return true;
+  }
+
   static bool contains(LatLng point) {
-    return point.latitude >= southWest.latitude &&
+    return isValidJavaCoord(point) &&
+        point.latitude >= cameraSouthWest.latitude &&
+        point.latitude <= cameraNorthEast.latitude &&
+        point.longitude >= cameraSouthWest.longitude &&
+        point.longitude <= cameraNorthEast.longitude;
+  }
+
+  /// Memeriksa apakah koordinat berada di dalam kotak daratan utama Pulau Jawa.
+  static bool isInsideJavaCore(LatLng point) {
+    return isValidJavaCoord(point) &&
+        point.latitude >= southWest.latitude &&
         point.latitude <= northEast.latitude &&
         point.longitude >= southWest.longitude &&
         point.longitude <= northEast.longitude;
   }
 }
+
+/// Alias semantik cakupan Pulau Jawa untuk keterbacaan kode.
+typedef JavaGeoBounds = SerangGeoBounds;
 
 /// Menghitung jarak permukaan bumi dalam kilometer antara dua koordinat [LatLng]
 /// menggunakan rumus Haversine.
@@ -157,16 +200,31 @@ List<LatLng> smoothCatmullRomPolyline(
   return out;
 }
 
-/// Jenis kelas jalan raya pada jaringan Kota & Kabupaten Serang.
+/// Jenis kelas jalan raya pada jaringan Pulau Jawa, DKI Jakarta, & Banten.
 enum RoadClass {
-  /// Jalan raya utama lintas kecamatan / arteri nasional & provinsi.
+  /// Jalan raya utama lintas kota/provinsi (non-tol arteri nasional & provinsi).
   arterial,
 
   /// Jalan protokol kota & penghubung distrik.
   avenue,
 
-  /// Jalan kolektor sekunder / penghubung lingkungan & cabang Goal State.
+  /// Jalan kolektor sekunder / penghubung lingkungan.
   street,
+
+  /// Gang tembus, jalan kecil, & jalur pintas permukiman khusus sepeda motor (Jalan Tikus).
+  alley,
+}
+
+/// Arah perjalanan yang diizinkan pada sebuah ruas jalan (dua arah atau satu arah).
+enum OneWayDirection {
+  /// Jalan dua arah (dapat dilalui dari kedua ujung).
+  none,
+
+  /// Jalan satu arah mengikuti urutan titik `fromNodeId -> toNodeId`.
+  forward,
+
+  /// Jalan satu arah berlawanan (`toNodeId -> fromNodeId`).
+  reverse,
 }
 
 /// Kondisi lalu lintas saat ini pada sebuah ruas jalan.
@@ -221,8 +279,14 @@ class RoadEdge {
     double? distanceKm,
     this.roadName = 'Jalan Raya Serang',
     this.isOsrmSnapped = false,
+    this.oneWay = OneWayDirection.none,
+    this.defaultOneWay = OneWayDirection.none,
+    bool? isMotorcycleShortcut,
+    this.arterialCostFactor = 1.0,
   }) : geometry = List<LatLng>.unmodifiable(geometry),
-       distanceKm = distanceKm ?? RoadNetworkMap.computePolylineKm(geometry);
+       distanceKm = distanceKm ?? RoadNetworkMap.computePolylineKm(geometry),
+       isMotorcycleShortcut =
+           isMotorcycleShortcut ?? (roadClass == RoadClass.alley);
 
   final String id;
   final String fromNodeId;
@@ -241,17 +305,71 @@ class RoadEdge {
   /// Bernilai true jika [geometry] sudah diperbarui dari data OSRM per-edge.
   final bool isOsrmSnapped;
 
+  /// Aturan arah jalan yang sedang aktif pada ruas ini (2 arah atau 1 arah).
+  final OneWayDirection oneWay;
+
+  /// Aturan 1 arah nyata OpenStreetMap Kota Serang untuk ruas ini (mis. putar
+  /// balik Mall of Serang & lingkar Alun-Alun Kota Serang), dipakai saat Mode
+  /// 1 Arah diaktifkan di Pengaturan.
+  final OneWayDirection defaultOneWay;
+
+  /// Bernilai true jika ruas ini adalah gang tembus / jalan kecil permukiman
+  /// khusus sepeda motor (Jalan Tikus) yang tidak dapat dilalui mobil.
+  final bool isMotorcycleShortcut;
+
+  /// Faktor bobot prioritas jalan arteri utama (`1.0` untuk jalan raya utama/nasional
+  /// tercepat; `> 1.0` untuk koridor alternatif lebih lambat).
+  final double arterialCostFactor;
+
   bool get isTraversable => traffic != RoadTraffic.blocked;
+
+  bool get isOneWay => oneWay != OneWayDirection.none;
+
+  bool get hasDefaultOneWay => defaultOneWay != OneWayDirection.none;
+
+  bool get isJalanTikus => isMotorcycleShortcut || roadClass == RoadClass.alley;
+
+  /// Memeriksa apakah ruas jalan ini boleh dilewati mulai dari simpul [nodeId]
+  /// dengan memperhitungkan status blokir, aturan Jalan Tikus, dan aturan 1 arah.
+  bool canTraverseFrom(String nodeId, {bool allowJalanTikus = false}) {
+    if (!isTraversable) return false;
+    if (isJalanTikus && !allowJalanTikus) return false;
+    return switch (oneWay) {
+      OneWayDirection.none => nodeId == fromNodeId || nodeId == toNodeId,
+      OneWayDirection.forward => nodeId == fromNodeId,
+      OneWayDirection.reverse => nodeId == toNodeId,
+    };
+  }
+
+  /// Mengembalikan geometri mengikuti arah legal ruas satu arah.
+  List<LatLng> get directedGeometry =>
+      geometryForDirection(reversed: oneWay == OneWayDirection.reverse);
+
+  /// Arah kompas (derajat searah jarum jam dari Utara) pada titik tengah ruas
+  /// mengikuti arah legal [directedGeometry], untuk rotasi panah 1 arah di peta.
+  double get oneWayBearingDegrees {
+    final pts = directedGeometry;
+    if (pts.length < 2) return 0.0;
+    final midIdx = (pts.length - 1) ~/ 2;
+    return bearingDegrees(pts[midIdx], pts[midIdx + 1]);
+  }
+
+  String get oneWayLabel => switch (oneWay) {
+    OneWayDirection.none => 'Dua Arah',
+    OneWayDirection.forward || OneWayDirection.reverse => 'Satu Arah',
+  };
 
   /// Pengali biaya lalu lintas A* (`>= 1.0`) agar `edgeWeight >= geometryLength >= haversine`,
   /// menjamin heuristik Haversine `h(n)` selalu **admissible** dan **consistent**.
   double get costMultiplier {
-    return switch (traffic) {
+    final trafficMult = switch (traffic) {
       RoadTraffic.lancar => 1.0,
       RoadTraffic.sedang => 1.55,
       RoadTraffic.padat => 2.85,
       RoadTraffic.blocked => double.infinity,
     };
+    if (!trafficMult.isFinite) return double.infinity;
+    return trafficMult * math.max(1.0, arterialCostFactor);
   }
 
   /// Estimasi kecepatan rata-rata pengendara motor (km/jam) di ruas jalan ini.
@@ -260,6 +378,7 @@ class RoadEdge {
       RoadClass.arterial => 52.0,
       RoadClass.avenue => 40.0,
       RoadClass.street => 30.0,
+      RoadClass.alley => 24.0,
     };
 
     return switch (traffic) {
@@ -323,8 +442,12 @@ class RoadEdge {
 
   RoadEdge copyWith({
     RoadTraffic? traffic,
+    OneWayDirection? oneWay,
+    OneWayDirection? defaultOneWay,
+    bool? isMotorcycleShortcut,
     List<LatLng>? geometry,
     bool? isOsrmSnapped,
+    double? arterialCostFactor,
   }) {
     final nextGeom = geometry ?? this.geometry;
     return RoadEdge(
@@ -339,6 +462,10 @@ class RoadEdge {
           : distanceKm,
       roadName: roadName,
       isOsrmSnapped: isOsrmSnapped ?? this.isOsrmSnapped,
+      oneWay: oneWay ?? this.oneWay,
+      defaultOneWay: defaultOneWay ?? this.defaultOneWay,
+      isMotorcycleShortcut: isMotorcycleShortcut ?? this.isMotorcycleShortcut,
+      arterialCostFactor: arterialCostFactor ?? this.arterialCostFactor,
     );
   }
 }
@@ -375,6 +502,57 @@ class RoadNetworkMap {
 
   String otherNodeId(RoadEdge edge, String currentNodeId) =>
       edge.fromNodeId == currentNodeId ? edge.toNodeId : edge.fromNodeId;
+
+  /// Jumlah ruas yang saat ini menerapkan aturan jalan satu arah.
+  int get activeOneWayCount {
+    int count = 0;
+    for (final e in edges) {
+      if (e.isOneWay) count++;
+    }
+    return count;
+  }
+
+  /// Jumlah ruas yang memiliki hambatan kepadatan atau penutupan jalan.
+  int get activeTrafficObstacleCount {
+    int count = 0;
+    for (final e in edges) {
+      if (e.traffic != RoadTraffic.lancar) count++;
+    }
+    return count;
+  }
+
+  /// Jumlah ruas jalan tikus / jalur pintas khusus motor dalam jaringan.
+  int get jalanTikusCount {
+    int count = 0;
+    for (final e in edges) {
+      if (e.isJalanTikus) count++;
+    }
+    return count;
+  }
+
+  /// Menambahkan atau memperbarui simpul dan ruas secara dinamis (misal saat pengguna
+  /// memilih hasil pencarian lokasi real-time di Pulau Jawa).
+  RoadNetworkMap withAppendedGraph({
+    List<RoadNode> extraNodes = const [],
+    List<RoadEdge> extraEdges = const [],
+  }) {
+    if (extraNodes.isEmpty && extraEdges.isEmpty) return this;
+    final nextNodeMap = <String, RoadNode>{
+      for (final n in nodes) n.id: n,
+      for (final n in extraNodes) n.id: n,
+    };
+    final nextEdgeMap = <String, RoadEdge>{
+      for (final e in edges) e.id: e,
+      for (final e in extraEdges) e.id: e,
+    };
+    return RoadNetworkMap(
+      center: center,
+      southWestBound: southWestBound,
+      northEastBound: northEastBound,
+      nodes: nextNodeMap.values.toList(growable: false),
+      edges: nextEdgeMap.values.toList(growable: false),
+    );
+  }
 
   RoadNetworkMap withUpdatedEdge(RoadEdge updated) {
     final nextEdges = [

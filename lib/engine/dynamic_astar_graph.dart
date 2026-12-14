@@ -41,6 +41,7 @@ class DynamicGraphEdge {
     required this.weightedCostKm,
     required this.estimatedMinutes,
     required this.traffic,
+    this.oneWay = OneWayDirection.none,
     this.normalizedGeometry = const [],
   });
 
@@ -52,6 +53,7 @@ class DynamicGraphEdge {
   final double weightedCostKm;
   final double estimatedMinutes;
   final RoadTraffic traffic;
+  final OneWayDirection oneWay;
 
   /// Titik kurva ruas jalan raya asli yang diproyeksikan ke ruang (0..1) graf A*,
   /// sehingga mode "Graf A*" merender lekukan jalan nyata bukan garis lurus.
@@ -193,6 +195,7 @@ class DynamicAStarGraphBuilder {
     required String originName,
     required String destinationName,
     required String destinationDistrict,
+    bool allowJalanTikus = false,
   }) {
     final originNode = map.nodeById(originNodeId);
     final goalNode = map.nodeById(destinationNodeId);
@@ -260,6 +263,7 @@ class DynamicAStarGraphBuilder {
           double weightedKm,
           double mins,
           RoadTraffic traffic,
+          OneWayDirection oneWay,
         )>[];
 
     final optimalSpineEdgeIds = <String>{};
@@ -273,6 +277,7 @@ class DynamicAStarGraphBuilder {
         String bestRoadName = 'Jalan Utama Serang';
         double longestSeg = -1.0;
         RoadTraffic worstTraffic = RoadTraffic.lancar;
+        bool hasOneWay = false;
         for (int eIdx = startI; eIdx < endI; eIdx++) {
           final e = map.edgeById(rawOptimalEdges[eIdx]);
           if (e == null) continue;
@@ -289,6 +294,9 @@ class DynamicAStarGraphBuilder {
           if (e.traffic.index > worstTraffic.index) {
             worstTraffic = e.traffic;
           }
+          if (e.isOneWay) {
+            hasOneWay = true;
+          }
         }
         macroEdgeSpecs.add((
           'macro_opt_$k',
@@ -299,6 +307,7 @@ class DynamicAStarGraphBuilder {
           sumWeighted,
           sumMins,
           worstTraffic,
+          hasOneWay ? OneWayDirection.forward : OneWayDirection.none,
         ));
       }
     }
@@ -359,6 +368,7 @@ class DynamicAStarGraphBuilder {
           String roadName = 'Jalur Alternatif Serang';
           double longest = -1.0;
           RoadTraffic worstTraffic = RoadTraffic.lancar;
+          bool hasOneWay = false;
           for (int eIdx = sI; eIdx < eI; eIdx++) {
             final e = map.edgeById(altEdges[eIdx]);
             if (e == null) continue;
@@ -373,6 +383,9 @@ class DynamicAStarGraphBuilder {
             if (e.traffic.index > worstTraffic.index) {
               worstTraffic = e.traffic;
             }
+            if (e.isOneWay) {
+              hasOneWay = true;
+            }
           }
           macroEdgeSpecs.add((
             'macro_alt_$k',
@@ -383,6 +396,7 @@ class DynamicAStarGraphBuilder {
             sumWeighted,
             sumMins,
             worstTraffic,
+            hasOneWay ? OneWayDirection.forward : OneWayDirection.none,
           ));
         }
       }
@@ -407,6 +421,7 @@ class DynamicAStarGraphBuilder {
         final incident = map.edgesFrom(id).where(
           (e) =>
               e.isTraversable &&
+              (!e.isJalanTikus || allowJalanTikus) &&
               !optimalSpineEdgeIds.contains(e.id) &&
               involvedNodeIds.contains(map.otherNodeId(e, id)),
         );
@@ -426,6 +441,7 @@ class DynamicAStarGraphBuilder {
               e.distanceKm * mult,
               (e.distanceKm / math.max(12.0, e.estimatedSpeedKmh)) * 60.0,
               e.traffic,
+              e.oneWay,
             ));
           }
         }
@@ -434,7 +450,11 @@ class DynamicAStarGraphBuilder {
 
     // Sertakan pula ruas silang langsung antar simpul yang sudah terlibat.
     for (final edge in map.edges) {
-      if (!edge.isTraversable || optimalSpineEdgeIds.contains(edge.id)) continue;
+      if (!edge.isTraversable ||
+          (edge.isJalanTikus && !allowJalanTikus) ||
+          optimalSpineEdgeIds.contains(edge.id)) {
+        continue;
+      }
       if (involvedNodeIds.contains(edge.fromNodeId) &&
           involvedNodeIds.contains(edge.toNodeId)) {
         final pk = '${edge.fromNodeId}|${edge.toNodeId}';
@@ -449,6 +469,7 @@ class DynamicAStarGraphBuilder {
           edge.distanceKm * edge.costMultiplier,
           (edge.distanceKm / math.max(12.0, edge.estimatedSpeedKmh)) * 60.0,
           edge.traffic,
+          edge.oneWay,
         ));
       }
     }
@@ -638,8 +659,17 @@ class DynamicAStarGraphBuilder {
     int skipArchToggle = 0;
     final subEdges = <DynamicGraphEdge>[];
     for (final spec in macroEdgeSpecs) {
-      final (id, fromId, toId, roadName, distKm, weightedKm, mins, traffic) =
-          spec;
+      final (
+        id,
+        fromId,
+        toId,
+        roadName,
+        distKm,
+        weightedKm,
+        mins,
+        traffic,
+        oneWay,
+      ) = spec;
 
       final pA = normMap[fromId] ?? const Offset(0.5, 0.5);
       final pB = normMap[toId] ?? const Offset(0.5, 0.5);
@@ -676,6 +706,7 @@ class DynamicAStarGraphBuilder {
           weightedCostKm: weightedKm,
           estimatedMinutes: mins,
           traffic: traffic,
+          oneWay: oneWay,
           normalizedGeometry: curveGeom,
         ),
       );
@@ -718,8 +749,12 @@ class DynamicAStarGraphBuilder {
       for (final id in normMap.keys) id: <DynamicGraphEdge>[],
     };
     for (final edge in subEdges) {
-      adj[edge.fromId]?.add(edge);
-      adj[edge.toId]?.add(edge);
+      if (edge.oneWay != OneWayDirection.reverse) {
+        adj[edge.fromId]?.add(edge);
+      }
+      if (edge.oneWay != OneWayDirection.forward) {
+        adj[edge.toId]?.add(edge);
+      }
     }
     for (final n in involvedNodes) {
       if (labelMap.containsKey(n.id)) continue;

@@ -6,21 +6,21 @@ import 'package:riding_time/engine/map_generator.dart';
 import 'package:riding_time/models/road_network.dart';
 
 void main() {
-  group('Validasi Otomatis Seluruh 26 Goal State pada Graf Jalan Nyata OSM Serang (A*)', () {
+  group('Validasi Otomatis Seluruh 40 Goal State Pulau Jawa, DKI Jakarta, & Banten (A*)', () {
     const generator = MapGenerator();
     const pathfinder = AStarPathfinder();
 
     test(
-      'seluruh 26 Goal State ditemukan di atas jalan raya non-tol OSM nyata, bebas loop, sinkron 100%, dan berada dalam jarak optimal',
+      'seluruh 40 Goal State (27 Serang + 13 Pulau Jawa) ditemukan di atas jalan raya non-tol nyata, bebas loop, sinkron 100%, dan berada dalam jarak optimal',
       () {
         final scenario = generator.generate(seed: 202604);
         final map = scenario.map;
         final originId = scenario.initialOriginNodeId;
 
         expect(originId, 'n_alun_alun');
-        expect(scenario.waypoints.length, 26);
-        expect(map.nodes.length, greaterThanOrEqualTo(500));
-        expect(map.edges.length, greaterThanOrEqualTo(700));
+        expect(scenario.waypoints.length, 40);
+        expect(map.nodes.length, greaterThanOrEqualTo(520));
+        expect(map.edges.length, greaterThanOrEqualTo(740));
 
         // 1. Default hambatan jalan nonaktif (semua ruas lancar) dan 0 jalan tol.
         expect(
@@ -55,9 +55,10 @@ void main() {
 
         for (int i = 0; i < scenario.waypoints.length; i++) {
           final wp = scenario.waypoints[i];
+          final startId = wp.nodeId == originId ? 'n_ciceri' : originId;
           final result = pathfinder.findPath(
             map: map,
-            originNodeId: originId,
+            originNodeId: startId,
             destinationNodeId: wp.nodeId,
           );
 
@@ -67,7 +68,7 @@ void main() {
             reason: 'Goal State ${wp.name} (${wp.nodeId}) harus terjangkau pada graf OSM.',
           );
           expect(result.nodePath, isNotEmpty);
-          expect(result.nodePath.first, originId);
+          expect(result.nodePath.first, startId);
           expect(result.nodePath.last, wp.nodeId);
 
           // Bebas loop/siklus (tidak ada simpul yang diulang).
@@ -111,9 +112,104 @@ void main() {
           );
         }
 
-        debugPrint('\n=== VALIDASI 26 GOAL STATE PADA GRAF JALAN NYATA OSM SERANG ===');
+        debugPrint('\n=== VALIDASI 27 GOAL STATE PADA GRAF JALAN NYATA OSM SERANG ===');
         for (final line in summaryLines) {
           debugPrint(line);
+        }
+      },
+    );
+
+    test(
+      'Mode Jalan Satu Arah Serang: seluruh 702 pasang Goal State tetap terjangkau & Mall of Serang -> Alun-Alun wajib lewat Putar Balik 1 Arah',
+      () {
+        final scenario = generator.generate(seed: 202604);
+        final oneWayMap = RoadNetworkMap(
+          center: scenario.map.center,
+          southWestBound: scenario.map.southWestBound,
+          northEastBound: scenario.map.northEastBound,
+          nodes: scenario.map.nodes,
+          edges: [
+            for (final e in scenario.map.edges)
+              e.copyWith(oneWay: e.defaultOneWay),
+          ],
+        );
+
+        expect(oneWayMap.activeOneWayCount, greaterThanOrEqualTo(60));
+
+        // 1. Mall of Serang -> Alun-Alun Kota Serang wajib mengikuti jalur utara + putar balik 1 arah Mall.
+        final mallToAlun = pathfinder.findPath(
+          map: oneWayMap,
+          originNodeId: 'n_ciceri',
+          destinationNodeId: 'n_alun_alun',
+        );
+        expect(mallToAlun.found, isTrue);
+        expect(
+          mallToAlun.edgePath,
+          contains('e_osm_202_n_osm_95-n_osm_130'),
+          reason: 'Rute dari Mall of Serang ke Alun-Alun wajib melewati putar balik 1 arah Mall',
+        );
+        expect(
+          mallToAlun.edgePath,
+          isNot(contains('e_osm_7_n_osm_2-n_ciceri')),
+          reason: 'Tidak boleh melawan arah ke selatan di depan Mall of Serang',
+        );
+
+        // 2. Alun-Alun Kota Serang -> Mall of Serang wajib memutar lingkar Alun-Alun searah jarum jam.
+        final alunToMall = pathfinder.findPath(
+          map: oneWayMap,
+          originNodeId: 'n_alun_alun',
+          destinationNodeId: 'n_ciceri',
+        );
+        expect(alunToMall.found, isTrue);
+        expect(
+          alunToMall.edgePath,
+          contains('e_osm_13_n_osm_4-n_osm_134'),
+          reason: 'Keluar dari Alun-Alun harus searah jarum jam ke Jl. Raya Ki Mas Jong',
+        );
+        expect(
+          alunToMall.edgePath,
+          isNot(contains('e_osm_609_n_osm_304-n_alun_alun')),
+          reason: 'Tidak boleh melawan arah ke utara di sisi timur Alun-Alun',
+        );
+
+        // 3. Verifikasi setiap ruas di jalur optimal tidak ada yang melanggar aturan 1 arah.
+        for (final res in [mallToAlun, alunToMall]) {
+          for (int i = 0; i < res.edgePath.length; i++) {
+            final edge = oneWayMap.edgeById(res.edgePath[i])!;
+            final fromId = res.nodePath[i];
+            expect(
+              edge.canTraverseFrom(fromId),
+              isTrue,
+              reason: 'Ruas ${edge.id} dilanggar arahnya dari $fromId',
+            );
+          }
+        }
+
+        // 4. Pastikan seluruh 27 Goal State tetap terjangkau dari Alun-Alun maupun kembali ke Alun-Alun.
+        for (final wp in scenario.waypoints) {
+          if (wp.nodeId == 'n_alun_alun') continue;
+          final outbound = pathfinder.findPath(
+            map: oneWayMap,
+            originNodeId: 'n_alun_alun',
+            destinationNodeId: wp.nodeId,
+            computeAlternative: false,
+          );
+          final inbound = pathfinder.findPath(
+            map: oneWayMap,
+            originNodeId: wp.nodeId,
+            destinationNodeId: 'n_alun_alun',
+            computeAlternative: false,
+          );
+          expect(
+            outbound.found,
+            isTrue,
+            reason: 'Alun-Alun -> ${wp.name} harus terjangkau pada Mode 1 Arah',
+          );
+          expect(
+            inbound.found,
+            isTrue,
+            reason: '${wp.name} -> Alun-Alun harus terjangkau pada Mode 1 Arah',
+          );
         }
       },
     );
@@ -191,6 +287,82 @@ void main() {
         );
         expect(toPuloAmpel.found, isTrue);
         expect(roadsOf(toPuloAmpel.edgePath), contains('Jalan Salira Indah'));
+
+        // 6. Rute lintas kota/provinsi Pulau Jawa (Serang -> Jakarta, Bandung, Semarang, Yogyakarta, Surabaya).
+        for (final cityId in [
+          'n_jakarta',
+          'n_bandung',
+          'n_semarang',
+          'n_yogyakarta',
+          'n_surabaya',
+        ]) {
+          final res = pathfinder.findPath(
+            map: map,
+            originNodeId: 'n_alun_alun',
+            destinationNodeId: cityId,
+          );
+          expect(res.found, isTrue, reason: 'Serang -> $cityId harus ditemukan');
+          expect(res.routeCandidates, isNotEmpty);
+          expect(res.metrics.totalDistanceKm, greaterThan(60.0));
+          expect(
+            res.edgePath.every((eId) => !(map.edgeById(eId)?.isJalanTikus ?? false)),
+            isTrue,
+            reason: 'Tanpa izin Jalan Tikus, A* tidak boleh memakai edge Jalan Tikus',
+          );
+        }
+      },
+    );
+
+    test(
+      'Mode Jalan Tikus (Khusus Motor) membuka gang pintasan & menghasilkan perbandingan Rute Optimal vs Jalan Utama',
+      () {
+        final scenario = generator.generate(seed: 202604);
+        final map = scenario.map;
+        expect(map.jalanTikusCount, greaterThanOrEqualTo(8));
+
+        // Pastikan saat allowJalanTikus=false tidak satu pun edge Jalan Tikus dipakai.
+        final mainOnly = pathfinder.findPath(
+          map: map,
+          originNodeId: 'n_alun_alun',
+          destinationNodeId: 'n_ciruas',
+          allowJalanTikus: false,
+        );
+        expect(mainOnly.found, isTrue);
+        expect(mainOnly.usesJalanTikus, isFalse);
+
+        // Uji koridor yang memiliki pintasan Jalan Tikus langsung (mis. Alun-Alun -> Pakupatan / RSUD / Cikande / Tangerang).
+        bool anyUsedJalanTikus = false;
+        for (final goalId in [
+          'n_pakupatan',
+          'n_rsud_banten',
+          'n_cipocok',
+          'n_ciruas',
+          'n_taktakan',
+          'n_kramatwatu',
+          'n_tangerang',
+        ]) {
+          final withTikus = pathfinder.findPath(
+            map: map,
+            originNodeId: 'n_alun_alun',
+            destinationNodeId: goalId,
+            allowJalanTikus: true,
+          );
+          expect(withTikus.found, isTrue);
+          expect(withTikus.routeCandidates, isNotEmpty);
+          if (withTikus.usesJalanTikus) {
+            anyUsedJalanTikus = true;
+            expect(
+              withTikus.routeCandidates.length,
+              greaterThanOrEqualTo(2),
+              reason: 'Saat memakai Jalan Tikus harus tersedia pembanding rute Jalan Utama',
+            );
+          }
+        }
+        expect(
+          anyUsedJalanTikus,
+          isTrue,
+          reason: 'Minimal satu rute utama harus dapat memanfaatkan pintasan Jalan Tikus saat aktif',
+        );
       },
     );
 

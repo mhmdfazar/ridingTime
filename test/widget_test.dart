@@ -19,10 +19,15 @@ import 'package:riding_time/widgets/common/glow_button.dart';
 import 'package:riding_time/widgets/common/top_toast.dart';
 import 'package:riding_time/widgets/dashboard/astar_explanation_sheet.dart';
 import 'package:riding_time/widgets/dashboard/astar_formula_panel.dart';
+import 'package:riding_time/widgets/dashboard/route_analysis_section.dart';
 import 'package:riding_time/widgets/dashboard/waypoint_list_panel.dart';
 import 'package:riding_time/widgets/map/road_map_canvas.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+  });
   testWidgets(
     'ridingTime runs real FlutterMap bounded to Kota & Kab. Serang, Goal State UI, interactive A* explanation modal, rider simulation & viewports',
     (WidgetTester tester) async {
@@ -59,12 +64,39 @@ void main() {
       expect(find.text('Kategori Goal State'), findsOneWidget);
       expect(find.text('Goal State Populer Serang'), findsOneWidget);
 
-      // Uji modal interaktif Penjelasan A* dari Beranda.
+      // Uji modal interaktif Penjelasan A* dari Beranda (termasuk Alasan, Perbandingan Rute, & Kesimpulan).
       await tester.tap(find.text('Penjelasan A*'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.byType(AStarExplanationSheetBody), findsOneWidget);
       expect(find.text('Penjelasan Algoritma A* & Goal State'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Alasan Pengambilan Rute Terpilih'),
+        220,
+        scrollable: find.descendant(
+          of: find.byType(AStarExplanationSheetBody),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      expect(find.text('Alasan Pengambilan Rute Terpilih'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Perbandingan Rute'),
+        220,
+        scrollable: find.descendant(
+          of: find.byType(AStarExplanationSheetBody),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      expect(find.text('Perbandingan Rute'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Kesimpulan'),
+        220,
+        scrollable: find.descendant(
+          of: find.byType(AStarExplanationSheetBody),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      expect(find.text('Kesimpulan'), findsOneWidget);
       await tester.scrollUntilVisible(
         find.text('Alun-Alun → Kramatwatu'),
         220,
@@ -90,6 +122,18 @@ void main() {
       expect(controller.currentTab, AppViewTab.search);
       expect(find.byType(SearchScreen), findsOneWidget);
       expect(find.text('Cari Goal State'), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField), 'unpam');
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.textContaining('Universitas Pamulang'), findsWidgets);
+
+      await tester.enterText(find.byType(TextField), 'fikes uniba');
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.textContaining('FIKES UNIBA'), findsWidgets);
+
+      await tester.enterText(find.byType(TextField), 'alun2');
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('Alun-Alun Kota Serang'), findsWidgets);
 
       await tester.enterText(find.byType(TextField), 'Ciruas');
       await tester.pump(const Duration(milliseconds: 150));
@@ -136,6 +180,32 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
       expect(controller.isNoObstaclesMode, isFalse);
 
+      // Pastikan grup terpisah "Pengaturan Perutean" sudah dihapus & sakelar berada di "Peta & Sistem".
+      expect(find.text('Pengaturan Perutean A* (Motor)'), findsNothing);
+      expect(find.text('Peta & Sistem'), findsOneWidget);
+
+      // Uji sakelar Mode 1 Arah & Aktifkan Jalan Tikus di dalam Peta & Sistem.
+      await tester.ensureVisible(find.text('Mode 1 Arah (One-Way Routing)'));
+      await tester.pump();
+      await tester.tap(find.text('Mode 1 Arah (One-Way Routing)'));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(controller.isOneWayMode, isTrue);
+      expect(controller.activeOneWayEdgeCount, greaterThanOrEqualTo(60));
+      await tester.tap(find.text('Mode 1 Arah (One-Way Routing)'));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(controller.isOneWayMode, isFalse);
+
+      await tester.ensureVisible(
+        find.text('Aktifkan Jalan Tikus (Khusus Motor)'),
+      );
+      await tester.pump();
+      await tester.tap(find.text('Aktifkan Jalan Tikus (Khusus Motor)'));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(controller.isJalanTikusMode, isTrue);
+      await tester.tap(find.text('Aktifkan Jalan Tikus (Khusus Motor)'));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(controller.isJalanTikusMode, isFalse);
+
       // Kembali ke Beranda lalu buka Peta Serang (FlutterMap asli).
       await tester.tap(find.text('Beranda'));
       await tester.pump();
@@ -173,6 +243,40 @@ void main() {
       expect(tileLayer.tileBuilder, isNull);
       // Verifikasi bilah atas peta menampilkan pencarian tujuan (menggantikan logo ridingTime).
       expect(find.textContaining('Cari tujuan'), findsOneWidget);
+
+      // Pastikan tombol Mode 1 Arah sudah tidak ada di toolbar/navigasi peta.
+      expect(
+        find.byTooltip('Mode Jalan 1 Arah (Putar Balik Mall & Alun-Alun)'),
+        findsNothing,
+      );
+      expect(
+        find.byTooltip('Jalan 1 Arah Aktif (Putar Balik Mall & Alun-Alun)'),
+        findsNothing,
+      );
+      // Verifikasi panel Analisis Keputusan Rute A* tampil di dashboard peta tanpa penjelasan 1 arah.
+      expect(find.byType(RouteDecisionAnalysisSection), findsOneWidget);
+      expect(find.textContaining('Mode 1 Arah AKTIF'), findsNothing);
+      expect(find.textContaining('Mode 1 Arah NONAKTIF'), findsNothing);
+      // Verifikasi tombol Tukar Start <-> Goal tersedia di bar pencarian peta.
+      expect(find.byTooltip('Tukar Start ↔ Goal'), findsOneWidget);
+
+      // Verifikasi peta mendukung rotasi penuh + tombol putar peta kiri/kanan.
+      final flutterMapWidget = tester.widget<FlutterMap>(
+        find.byType(FlutterMap),
+      );
+      expect(
+        InteractiveFlag.hasFlag(
+          flutterMapWidget.options.interactionOptions.flags,
+          InteractiveFlag.rotate,
+        ),
+        isTrue,
+      );
+      expect(find.byTooltip('Putar Peta ke Kiri'), findsOneWidget);
+      expect(find.byTooltip('Putar Peta ke Kanan'), findsOneWidget);
+      await tester.tap(find.byTooltip('Putar Peta ke Kanan'));
+      await tester.pump(const Duration(milliseconds: 120));
+      await tester.tap(find.byTooltip('Putar Peta ke Kiri'));
+      await tester.pump(const Duration(milliseconds: 120));
 
       // Pastikan pencarian A* selesai ke routeReady.
       await tester.pump(const Duration(milliseconds: 5800));
@@ -268,8 +372,8 @@ void main() {
       expect(find.byType(DraggableScrollableSheet), findsOneWidget);
       expect(find.byType(FlutterMap), findsOneWidget);
 
-      // Uji tombol Lihat Wilayah Serang + geser pada peta mobile.
-      await tester.tap(find.byTooltip('Lihat Wilayah Serang'));
+      // Uji tombol Lihat Seluruh Pulau Jawa + geser pada peta mobile.
+      await tester.tap(find.byTooltip('Lihat Seluruh Pulau Jawa'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 520));
       await tester.drag(find.byType(FlutterMap), const Offset(0, -100));

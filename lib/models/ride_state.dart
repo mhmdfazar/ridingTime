@@ -92,6 +92,27 @@ enum HistoryEntryStatus {
   final String label;
 }
 
+/// Target pemilihan lokasi pada kolom pencarian (Start State atau Goal State).
+enum SearchPickTarget {
+  origin('Titik Awal (Start)'),
+  destination('Tujuan (Goal)');
+
+  const SearchPickTarget(this.label);
+  final String label;
+}
+
+/// Jenis alat pengeditan ruas jalan saat Mode Edit Hambatan Jalan aktif.
+enum ObstacleEditTool {
+  /// Mengubah kondisi kepadatan lalu lintas / penutupan ruas jalan.
+  traffic('Macet / Tutup'),
+
+  /// Mengatur aturan jalan satu arah (2 Arah → 1 Arah → Balik Arah).
+  oneWay('Edit 1 Arah');
+
+  const ObstacleEditTool(this.label);
+  final String label;
+}
+
 /// Profil pengendara motor aktif yang ditampilkan pada kartu pelacakan langsung.
 @immutable
 class RiderProfile {

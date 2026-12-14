@@ -1,7 +1,7 @@
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
-/// Kategori lokasi titik Goal State di peta Kota & Kabupaten Serang.
+/// Kategori lokasi titik Start/Goal State di peta Pulau Jawa, DKI Jakarta, & Banten.
 enum WaypointCategory {
   hub,
   transit,
@@ -12,6 +12,8 @@ enum WaypointCategory {
   campus,
   school,
   hospital,
+  road,
+  residential,
   custom,
 }
 
@@ -36,16 +38,17 @@ class Waypoint {
     required this.trafficBadge,
     required this.accentColor,
     this.isCustomPin = false,
+    this.showOnDefaultMap = false,
   });
 
   final String id;
   final String name;
   final String district;
 
-  /// ID simpul [RoadNode] di dalam graf jaringan jalan Serang.
+  /// ID simpul [RoadNode] di dalam graf jaringan jalan.
   final String nodeId;
 
-  /// Koordinat geografis nyata ([LatLng]) pada peta Kota & Kabupaten Serang.
+  /// Koordinat geografis nyata ([LatLng]) pada peta Pulau Jawa.
   final LatLng position;
 
   final WaypointCategory category;
@@ -53,10 +56,14 @@ class Waypoint {
   final Color accentColor;
   final bool isCustomPin;
 
+  /// True hanya untuk landmark representatif (kota besar Banten/Jakarta/Jawa)
+  /// agar tampilan peta default tetap bersih dan tidak penuh pin.
+  final bool showOnDefaultMap;
+
   IconData get icon {
     switch (category) {
       case WaypointCategory.hub:
-        return Icons.sports_motorsports_rounded;
+        return Icons.location_city_rounded;
       case WaypointCategory.transit:
         return Icons.train_rounded;
       case WaypointCategory.commercial:
@@ -73,6 +80,10 @@ class Waypoint {
         return Icons.menu_book_rounded;
       case WaypointCategory.hospital:
         return Icons.local_hospital_rounded;
+      case WaypointCategory.road:
+        return Icons.add_road_rounded;
+      case WaypointCategory.residential:
+        return Icons.holiday_village_rounded;
       case WaypointCategory.custom:
         return Icons.push_pin_rounded;
     }
@@ -83,11 +94,11 @@ class Waypoint {
       case WaypointCategory.hub:
         return 'Pusat';
       case WaypointCategory.transit:
-        return 'Transit';
+        return 'Transportasi';
       case WaypointCategory.commercial:
         return 'Niaga';
       case WaypointCategory.business:
-        return 'Pemerintahan';
+        return 'Fasilitas Umum';
       case WaypointCategory.logistics:
         return 'Industri';
       case WaypointCategory.park:
@@ -98,8 +109,12 @@ class Waypoint {
         return 'Sekolah';
       case WaypointCategory.hospital:
         return 'Kesehatan';
+      case WaypointCategory.road:
+        return 'Jalan / Simpang';
+      case WaypointCategory.residential:
+        return 'Perumahan';
       case WaypointCategory.custom:
-        return 'Kustom';
+        return 'Lokasi Kustom';
     }
   }
 

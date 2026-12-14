@@ -16,9 +16,23 @@ void main() {
         final scenario = generator.generate(seed: seed);
         expect(scenario.initialOriginNodeId, 'n_alun_alun');
         expect(scenario.map.center, SerangGeoBounds.center);
-        expect(scenario.map.nodes.length, greaterThanOrEqualTo(500));
-        expect(scenario.waypoints.length, greaterThanOrEqualTo(26));
-        expect(scenario.map.edges.length, greaterThanOrEqualTo(700));
+        expect(scenario.map.nodes.length, greaterThanOrEqualTo(520));
+        expect(scenario.waypoints.length, greaterThanOrEqualTo(40));
+        expect(scenario.map.edges.length, greaterThanOrEqualTo(740));
+        expect(
+          scenario.map.edges.where((e) => e.hasDefaultOneWay).length,
+          greaterThanOrEqualTo(60),
+        );
+        expect(
+          scenario.map.jalanTikusCount,
+          greaterThanOrEqualTo(8),
+          reason: 'Graf motor harus menyediakan ruas Jalan Tikus alternatif',
+        );
+        expect(
+          scenario.waypoints.where((w) => w.showOnDefaultMap).length,
+          inInclusiveRange(6, 12),
+          reason: 'Pin default di peta harus tetap ringkas dan tidak penuh',
+        );
 
         // Default hambatan jalan harus nonaktif (semua ruas lancar, 0 blokade default).
         expect(
@@ -48,7 +62,11 @@ void main() {
           final fromNode = scenario.map.nodeById(edge.fromNodeId)!;
           final toNode = scenario.map.nodeById(edge.toNodeId)!;
           expect(edge.geometry.length, greaterThanOrEqualTo(2));
-          expect(edge.isOsrmSnapped, isTrue);
+          if (edge.id.startsWith('e_osm_')) {
+            expect(edge.isOsrmSnapped, isTrue);
+          } else {
+            expect(edge.isOsrmSnapped, isFalse);
+          }
           expect(
             haversineDistanceKm(edge.geometry.first, fromNode.position),
             lessThan(0.02),
@@ -85,6 +103,7 @@ void main() {
         // Pastikan wilayah penting Kota & Kab. Serang hadir sebagai Goal State.
         final wpNames = scenario.waypoints.map((w) => w.name).toSet();
         for (final requiredName in [
+          'Alun-Alun Kota Serang',
           'Ciruas',
           'Terminal Pakupatan',
           'Kramatwatu',
@@ -101,6 +120,11 @@ void main() {
           'Baros',
           'Petir',
           'Pamarayan',
+          'Monas · Jakarta Pusat',
+          'Bandung (Gedung Sate)',
+          'Semarang (Simpang Lima)',
+          'Yogyakarta (Malioboro)',
+          'Surabaya (Tugu Pahlawan)',
         ]) {
           expect(
             wpNames.contains(requiredName),
@@ -121,9 +145,12 @@ void main() {
         );
 
         for (final wp in scenario.waypoints) {
+          final startId = wp.nodeId == scenario.initialOriginNodeId
+              ? 'n_ciceri'
+              : scenario.initialOriginNodeId;
           final result = pathfinder.findPath(
             map: scenario.map,
-            originNodeId: scenario.initialOriginNodeId,
+            originNodeId: startId,
             destinationNodeId: wp.nodeId,
           );
           expect(
