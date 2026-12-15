@@ -649,7 +649,7 @@ class _MapGoalSearchSheetState extends State<_MapGoalSearchSheet> {
                         style: Theme.of(context).textTheme.bodyLarge,
                         decoration: InputDecoration(
                           hintText:
-                              'Cari jalan, komplek, sekolah, stasiun, mall se-Pulau Jawa...',
+                              'Cari gedung kampus (FKIP UNIBA), jalan, komplek, stasiun, mall...',
                           hintStyle: Theme.of(context).textTheme.bodyMedium
                               ?.copyWith(color: palette.textMuted, fontSize: 12.5),
                           prefixIcon: Icon(

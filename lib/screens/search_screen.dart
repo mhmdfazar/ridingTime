@@ -216,8 +216,8 @@ class _SearchScreenState extends State<SearchScreen> {
                               style: Theme.of(context).textTheme.bodyLarge,
                               decoration: InputDecoration(
                                 hintText: _pickTarget == SearchPickTarget.origin
-                                    ? 'Cari Titik Awal (Start): Jl., Perumahan, Stasiun, Kota...'
-                                    : 'Cari Tujuan (Goal): Alun-Alun, Monas, Bandung, Sekolah, Mall...',
+                                    ? 'Cari Titik Awal: Gedung Kampus, Jl., Perumahan, Stasiun...'
+                                    : 'Cari Tujuan: FKIP UNIBA, Gedung Kampus, Mall, Stasiun, Kota...',
                                 hintStyle: Theme.of(context)
                                     .textTheme
                                     .bodyMedium

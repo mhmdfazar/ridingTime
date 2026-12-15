@@ -131,6 +131,10 @@ void main() {
       await tester.pump(const Duration(milliseconds: 150));
       expect(find.textContaining('FIKES UNIBA'), findsWidgets);
 
+      await tester.enterText(find.byType(TextField), 'fkip uniba');
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.textContaining('FKIP UNIBA'), findsWidgets);
+
       await tester.enterText(find.byType(TextField), 'alun2');
       await tester.pump(const Duration(milliseconds: 150));
       expect(find.text('Alun-Alun Kota Serang'), findsWidgets);

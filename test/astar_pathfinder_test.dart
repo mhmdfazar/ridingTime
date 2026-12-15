@@ -1149,4 +1149,78 @@ void main() {
       expect(res.routeCandidates.length, 2);
     });
   });
+
+  group('Campus Buildings, Faculties & Dynamic Building Search', () {
+    test('finds FKIP UNIBA, UNIBA campus buildings, and major Java campus buildings instantly', () {
+      final fkipUniba = PlaceSearchService.searchInstantCatalog('fkip uniba');
+      expect(fkipUniba, isNotEmpty);
+      expect(fkipUniba.first.name, contains('FKIP UNIBA'));
+      expect(fkipUniba.first.category, WaypointCategory.campus);
+
+      final rektoratUniba = PlaceSearchService.searchInstantCatalog('gedung rektorat uniba');
+      expect(rektoratUniba, isNotEmpty);
+      expect(rektoratUniba.first.name.toLowerCase(), contains('rektorat'));
+
+      final uccUniba = PlaceSearchService.searchInstantCatalog('ucc uniba');
+      expect(uccUniba, isNotEmpty);
+      expect(uccUniba.first.name.toLowerCase(), contains('convention center'));
+
+      final gedungCUniba = PlaceSearchService.searchInstantCatalog('gedung c uniba');
+      expect(gedungCUniba, isNotEmpty);
+      expect(gedungCUniba.first.name, contains('Gedung C UNIBA'));
+
+      final fkipUntirta = PlaceSearchService.searchInstantCatalog('fkip untirta');
+      expect(fkipUntirta, isNotEmpty);
+      expect(fkipUntirta.first.name, contains('FKIP UNTIRTA'));
+
+      final ftikUin = PlaceSearchService.searchInstantCatalog('ftik uin');
+      expect(ftikUin, isNotEmpty);
+      expect(ftikUin.first.name, contains('UIN SMH Banten'));
+
+      final rchUnsera = PlaceSearchService.searchInstantCatalog('rch unsera');
+      expect(rchUnsera, isNotEmpty);
+      expect(rchUnsera.first.name, contains('UNSERA'));
+
+      final gkuTelkom = PlaceSearchService.searchInstantCatalog('gku telkom');
+      expect(gkuTelkom, isNotEmpty);
+      expect(gkuTelkom.first.name, contains('Telkom University'));
+
+      final labtekItb = PlaceSearchService.searchInstantCatalog('labtek itb');
+      expect(labtekItb, isNotEmpty);
+      expect(labtekItb.first.name, contains('ITB'));
+
+      final gspUgm = PlaceSearchService.searchInstantCatalog('gsp ugm');
+      expect(gspUgm, isNotEmpty);
+      expect(gspUgm.first.name, contains('UGM'));
+    });
+
+    test('resolves arbitrary internal campus buildings via contextual campus resolver & hybrid query variants', () {
+      final variants = PlaceSearchService.buildSearchQueryVariants('fkip uniba');
+      expect(variants, contains('fkip uniba'));
+      expect(
+        variants.any((v) => v.contains('fkip') && v.contains('universitas bina bangsa')),
+        isTrue,
+      );
+      expect(
+        variants.any((v) => v.contains('fakultas keguruan') && v.contains('uniba')),
+        isTrue,
+      );
+
+      final gedungE = PlaceSearchService.searchInstantCatalog('gedung e uniba');
+      expect(gedungE, isNotEmpty);
+      expect(gedungE.first.name, contains('Gedung E'));
+      expect(gedungE.first.name, contains('UNIBA'));
+      expect(gedungE.first.source, 'catalog_building');
+
+      final labKebidanan = PlaceSearchService.searchInstantCatalog('lab kebidanan faletehan');
+      expect(labKebidanan, isNotEmpty);
+      expect(labKebidanan.first.name.toLowerCase(), contains('lab kebidanan'));
+      expect(labKebidanan.first.name, contains('Faletehan'));
+
+      final aulaUnbaja = PlaceSearchService.searchInstantCatalog('aula unbaja');
+      expect(aulaUnbaja, isNotEmpty);
+      expect(aulaUnbaja.first.name, contains('Aula'));
+      expect(aulaUnbaja.first.name, contains('UNBAJA'));
+    });
+  });
 }

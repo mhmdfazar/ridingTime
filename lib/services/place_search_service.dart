@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/road_network.dart';
 import '../models/waypoint.dart';
+import 'java_campus_catalog.dart';
 
 /// Hasil pencarian lokasi real-time di wilayah Pulau Jawa, DKI Jakarta, Banten,
 /// serta perairan & pegunungan sekitarnya.
@@ -107,8 +108,7 @@ class PlaceSearchService {
   final Map<String, List<PlaceSearchResult>> _cache =
       <String, List<PlaceSearchResult>>{};
 
-  static const Map<String, String> _acronymExpansions = <String, String>{
-    'fikes': 'fakultas ilmu kesehatan',
+  static const Map<String, String> _universityAcronyms = <String, String>{
     'uniba': 'universitas bina bangsa serang',
     'unpam': 'universitas pamulang',
     'unsera': 'universitas serang raya',
@@ -133,6 +133,7 @@ class PlaceSearchService {
     'trisakti': 'universitas trisakti jakarta',
     'ubl': 'universitas budi luhur jakarta',
     'gunadarma': 'universitas gunadarma depok',
+    'gundar': 'universitas gunadarma depok',
     'unsika': 'universitas singaperbangsa karawang',
     'unpak': 'universitas pakuan bogor',
     'telu': 'telkom university bandung',
@@ -152,14 +153,6 @@ class PlaceSearchService {
     'unej': 'universitas jember',
     'ubsi': 'universitas bina sarana informatika',
     'bsi': 'universitas bina sarana informatika',
-    'fkip': 'fakultas keguruan dan ilmu pendidikan',
-    'feb': 'fakultas ekonomi dan bisnis',
-    'fisip': 'fakultas ilmu sosial dan politik',
-    'alun2': 'alun alun',
-    'mos': 'mall of serang',
-    'kp3b': 'kawasan pusat pemerintahan provinsi banten',
-    'rsud': 'rumah sakit umum daerah',
-    'rsup': 'rumah sakit umum pusat',
     'ui': 'universitas indonesia depok',
     'itb': 'institut teknologi bandung',
     'ugm': 'universitas gadjah mada yogyakarta',
@@ -172,6 +165,138 @@ class PlaceSearchService {
     'uny': 'universitas negeri yogyakarta',
     'uns': 'universitas sebelas maret surakarta',
     'ub': 'universitas brawijaya malang',
+    'ut': 'universitas terbuka serang',
+  };
+
+  static const Map<String, String> _facultyBuildingAcronyms = <String, String>{
+    'fikes': 'fakultas ilmu kesehatan',
+    'fkip': 'fakultas keguruan dan ilmu pendidikan',
+    'feb': 'fakultas ekonomi dan bisnis',
+    'febi': 'fakultas ekonomi dan bisnis islam',
+    'febis': 'fakultas ekonomi dan bisnis',
+    'fh': 'fakultas hukum',
+    'fisip': 'fakultas ilmu sosial dan ilmu politik',
+    'fisipk': 'fakultas ilmu sosial dan ilmu politik',
+    'fikom': 'fakultas ilmu komputer',
+    'filkom': 'fakultas ilmu komputer',
+    'fasilkom': 'fakultas ilmu komputer',
+    'fti': 'fakultas teknologi informasi',
+    'fst': 'fakultas sains dan teknologi',
+    'saintek': 'fakultas sains dan teknologi',
+    'fmipa': 'fakultas matematika dan ilmu pengetahuan alam',
+    'ft': 'fakultas teknik',
+    'ftui': 'fakultas teknik universitas indonesia',
+    'fk': 'fakultas kedokteran',
+    'fkg': 'fakultas kedokteran gigi',
+    'fkm': 'fakultas kesehatan masyarakat',
+    'faperta': 'fakultas pertanian',
+    'fapet': 'fakultas peternakan',
+    'fpsi': 'fakultas psikologi',
+    'fib': 'fakultas ilmu budaya',
+    'fsrd': 'fakultas seni rupa dan desain',
+    'ftk': 'fakultas tarbiyah dan keguruan',
+    'ftik': 'fakultas tarbiyah dan keguruan',
+    'fitk': 'fakultas tarbiyah dan keguruan',
+    'fuda': 'fakultas ushuluddin dan adab',
+    'fsh': 'fakultas syariah',
+    'fdk': 'fakultas dakwah',
+    'pasca': 'program pascasarjana',
+    'pascasarjana': 'program pascasarjana',
+    'gku': 'gedung kuliah umum',
+    'gkb': 'gedung kuliah bersama',
+    'labtek': 'laboratorium teknik',
+    'ucc': 'uniba convention center',
+    'rch': 'rachmatoellah convention hall',
+    'gsp': 'grha sabha pramana',
+    'sabuga': 'sasana budaya ganesha',
+    'gd': 'gedung',
+    'gdg': 'gedung',
+    'perpus': 'perpustakaan',
+    'lab': 'laboratorium',
+  };
+
+  static const Map<String, String> _generalAcronyms = <String, String>{
+    'alun2': 'alun alun',
+    'mos': 'mall of serang',
+    'kp3b': 'kawasan pusat pemerintahan provinsi banten',
+    'rsud': 'rumah sakit umum daerah',
+    'rsup': 'rumah sakit umum pusat',
+  };
+
+  static const Set<String> _campusBuildingTriggerTokens = <String>{
+    'gedung',
+    'gd',
+    'gdg',
+    'fkip',
+    'fikes',
+    'feb',
+    'febi',
+    'febis',
+    'fh',
+    'fisip',
+    'fisipk',
+    'fikom',
+    'filkom',
+    'fasilkom',
+    'fti',
+    'fst',
+    'saintek',
+    'fmipa',
+    'ft',
+    'fk',
+    'fkg',
+    'fkm',
+    'faperta',
+    'fapet',
+    'fpsi',
+    'fib',
+    'fsrd',
+    'ftk',
+    'ftik',
+    'fitk',
+    'fuda',
+    'fsh',
+    'fdk',
+    'fakultas',
+    'prodi',
+    'jurusan',
+    'departemen',
+    'rektorat',
+    'dekanat',
+    'pascasarjana',
+    'pasca',
+    'magister',
+    'gku',
+    'gkb',
+    'labtek',
+    'aula',
+    'auditorium',
+    'hall',
+    'convention',
+    'ucc',
+    'rch',
+    'gsp',
+    'sabuga',
+    'balairung',
+    'perpustakaan',
+    'perpus',
+    'lab',
+    'laboratorium',
+    'masjid',
+    'mushola',
+    'asrama',
+    'mahad',
+    'kantin',
+    'lapangan',
+    'student',
+    'pusgiwa',
+    'baa',
+    'baak',
+    'blok',
+    'ruang',
+    'tower',
+    'kampus',
+    'poliklinik',
   };
 
   /// Mendeteksi koordinat langsung (`-6.3445, 106.7373`) atau tautan Google Maps yang ditempel pengguna.
@@ -197,7 +322,7 @@ class PlaceSearchService {
     );
   }
 
-  /// Mengembalikan ekspansi kueri jika pengguna mengetik singkatan kampus/fakultas/daerah Indonesia.
+  /// Mengembalikan ekspansi kueri jika pengguna mengetik singkatan kampus/fakultas/gedung/daerah Indonesia.
   static String expandIndonesianQuery(String raw) {
     final cleaned = raw
         .trim()
@@ -209,7 +334,10 @@ class PlaceSearchService {
     bool changed = false;
     final expanded = <String>[];
     for (final t in tokens) {
-      final repl = _acronymExpansions[t];
+      final repl =
+          _universityAcronyms[t] ??
+          _facultyBuildingAcronyms[t] ??
+          _generalAcronyms[t];
       if (repl != null) {
         expanded.add(repl);
         changed = true;
@@ -220,8 +348,75 @@ class PlaceSearchService {
     return changed ? expanded.join(' ') : raw.trim();
   }
 
-  /// Pencarian sinkron cepat (0 ms) terhadap koordinat langsung/tautan Google Maps serta
-  /// katalog kampus, fakultas (FIKES UNIBA, UNPAM, dll.), daerah/kecamatan Banten & Jawa, gunung & laut.
+  /// Menyusun hingga 4 varian kueri pencarian cerdas (asli, ekspansi nama kampus saja,
+  /// ekspansi fakultas/gedung saja, & ekspansi penuh) agar pencarian gedung kampus seperti
+  /// `fkip uniba`, `gedung rektorat untirta`, `gku telkom`, atau `fasilkom ui` selalu
+  /// cocok dengan penamaan hibrida di OpenStreetMap, Photon, & ArcGIS.
+  static List<String> buildSearchQueryVariants(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return const [];
+    final cleaned = trimmed
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final tokens = cleaned.split(' ').where((t) => t.isNotEmpty).toList();
+
+    final variants = <String>[trimmed];
+    final seen = <String>{trimmed.toLowerCase()};
+    void addVariant(String v) {
+      final cleanV = v.trim().replaceAll(RegExp(r'\s+'), ' ');
+      if (cleanV.isEmpty) return;
+      if (seen.add(cleanV.toLowerCase())) {
+        variants.add(cleanV);
+      }
+    }
+
+    // 1. Ekspansi nama kampus saja (mis. "fkip uniba" -> "fkip universitas bina bangsa serang")
+    bool univChanged = false;
+    final univOnly = <String>[];
+    for (final t in tokens) {
+      final repl = _universityAcronyms[t] ?? _generalAcronyms[t];
+      if (repl != null) {
+        univOnly.add(repl);
+        univChanged = true;
+      } else {
+        univOnly.add(t);
+      }
+    }
+    if (univChanged) {
+      addVariant(univOnly.join(' '));
+    }
+
+    // 2. Ekspansi fakultas/gedung saja (mis. "fkip uniba" -> "fakultas keguruan dan ilmu pendidikan uniba")
+    bool facChanged = false;
+    final facOnly = <String>[];
+    for (final t in tokens) {
+      final repl = _facultyBuildingAcronyms[t] ?? _generalAcronyms[t];
+      if (repl != null) {
+        facOnly.add(repl);
+        facChanged = true;
+      } else {
+        facOnly.add(t);
+      }
+    }
+    if (facChanged) {
+      addVariant(facOnly.join(' '));
+    }
+
+    // 3. Ekspansi penuh
+    final fullExp = expandIndonesianQuery(trimmed);
+    if (fullExp.split(' ').length <= 10) {
+      addVariant(fullExp);
+    }
+
+    return variants.take(4).toList(growable: false);
+  }
+
+  /// Pencarian sinkron cepat (0 ms) terhadap koordinat langsung/tautan Google Maps,
+  /// katalog gedung kampus & fakultas (FKIP UNIBA, FIKES UNIBA, Gedung A-D, UNTIRTA,
+  /// UIN, UNSERA, UNBAJA, UNPAM, UI, ITB, UGM, dll.), daerah/kecamatan, gunung & laut,
+  /// serta resolver dinamis gedung internal di dalam kampus manapun.
   static List<PlaceSearchResult> searchInstantCatalog(String rawQuery) {
     final directCoord = tryParseDirectCoordinate(rawQuery);
     final normQ = _normalize(rawQuery);
@@ -235,24 +430,47 @@ class PlaceSearchService {
         .toList(growable: false);
 
     final scored = <(PlaceSearchResult item, int score)>[];
-    for (final item in _instantJavaCatalog) {
+    for (final item in kInstantJavaPlaceCatalog) {
       final nameNorm = _normalize(item.name);
       final subNorm = _normalize(item.subtitle);
       final kwNorm = _normalize(item.keywords);
       final fullHaystack = '$nameNorm $subNorm $kwNorm';
+      final hayWords = fullHaystack
+          .split(' ')
+          .where((w) => w.isNotEmpty)
+          .toSet();
+      final nameWords = nameNorm.split(' ').where((w) => w.isNotEmpty).toSet();
+
+      bool tokenMatches(String tok, String hay, Set<String> words) {
+        if (tok.length <= 2) return words.contains(tok);
+        return hay.contains(tok);
+      }
 
       int score = 0;
       if (nameNorm == normQ) {
-        score = 120;
+        score = 130;
       } else if (nameNorm.startsWith(normQ)) {
-        score = 100;
-      } else if (nameNorm.contains(normQ) || kwNorm.contains(normQ)) {
-        score = 88;
+        score = 112;
+      } else if (nameNorm.contains(normQ)) {
+        score = 98;
+      } else if (kwNorm.contains(normQ)) {
+        score = 90;
       } else if (expandedQ != normQ && fullHaystack.contains(expandedQ)) {
-        score = 84;
+        score = 86;
       } else if (queryTokens.isNotEmpty &&
-          queryTokens.every((tok) => fullHaystack.contains(tok))) {
-        score = 76;
+          queryTokens.every((tok) {
+            if (tokenMatches(tok, fullHaystack, hayWords)) return true;
+            final expTok =
+                _universityAcronyms[tok] ??
+                _facultyBuildingAcronyms[tok] ??
+                _generalAcronyms[tok];
+            return expTok != null && fullHaystack.contains(_normalize(expTok));
+          })) {
+        // Beri nilai ekstra bila nama item langsung mengandung sebagian besar token penting
+        final nameHits = queryTokens
+            .where((t) => tokenMatches(t, nameNorm, nameWords))
+            .length;
+        score = 74 + nameHits * 6;
       }
 
       if (score > 0) {
@@ -261,15 +479,129 @@ class PlaceSearchService {
     }
 
     scored.sort((a, b) => b.$2.compareTo(a.$2));
+    final hasStrongDirectHit = scored.isNotEmpty && scored.first.$2 >= 86;
+    final dynamicBuilding = hasStrongDirectHit
+        ? null
+        : resolveDynamicCampusBuilding(rawQuery);
+
     final out = <PlaceSearchResult>[
       ?directCoord,
-      ...scored.take(10).map((e) => e.$1),
+      ?dynamicBuilding,
+      ...scored.take(14).map((e) => e.$1),
     ];
     return out;
   }
 
-  /// Mencari nama jalan, komplek/perumahan, kampung, fakultas/kampus (termasuk FIKES UNIBA),
-  /// kecamatan/daerah, transportasi, fasilitas umum, hingga gunung & laut secara real-time.
+  /// Resolver kontekstual gedung kampus: ketika pengguna mencari nama gedung/fakultas/ruang
+  /// spesifik di dalam kampus yang dikenal (mis. "Gedung E UNIBA", "Lab Kebidanan UNIBA",
+  /// "Perpustakaan UPG", "Gedung F UNPAM Serang", "Aula UNBAJA"), otomatis mengaitkannya
+  /// ke lokasi nyata kompleks kampus induknya jika belum ada entri katalog khusus.
+  static PlaceSearchResult? resolveDynamicCampusBuilding(String rawQuery) {
+    final normQ = _normalize(rawQuery);
+    final tokens = normQ.split(' ').where((t) => t.isNotEmpty).toList();
+    if (tokens.length < 2) return null;
+
+    final hasBuildingTerm = tokens.any(_campusBuildingTriggerTokens.contains);
+    if (!hasBuildingTerm) return null;
+
+    // Cari kampus induk yang cocok dari token kueri (mis. uniba, untirta, unsera, uin, unpam, ui, itb, dll.)
+    PlaceSearchResult? bestCampus;
+    int bestCampusScore = 0;
+    final matchedCampusTokens = <String>{};
+
+    for (final item in kInstantJavaPlaceCatalog) {
+      if (item.category != WaypointCategory.campus) continue;
+      // Prioritaskan entri kampus induk / utama dibanding sub-gedung tertentu
+      final isMainCampus = !item.categoryBadge.startsWith('Gedung Kampus');
+      final nameNorm = _normalize(item.name);
+      final kwNorm = _normalize(item.keywords);
+      final hay = '$nameNorm $kwNorm';
+      final hayWords = hay.split(' ').where((w) => w.isNotEmpty).toSet();
+
+      int hits = 0;
+      final localMatched = <String>{};
+      for (final tok in tokens) {
+        if (_campusBuildingTriggerTokens.contains(tok) &&
+            !_universityAcronyms.containsKey(tok)) {
+          continue;
+        }
+        if (_universityAcronyms.containsKey(tok)) {
+          final exp = _normalize(_universityAcronyms[tok]!);
+          final tokHit = tok.length <= 3
+              ? hayWords.contains(tok)
+              : hay.contains(tok);
+          if (tokHit || hay.contains(exp)) {
+            hits += 3;
+            localMatched.add(tok);
+          }
+        } else if (tok.length >= 3 && hay.contains(tok)) {
+          hits += 1;
+          localMatched.add(tok);
+        }
+      }
+
+      if (hits >= 3) {
+        final totalScore = hits * 10 + (isMainCampus ? 15 : 0);
+        if (totalScore > bestCampusScore) {
+          bestCampusScore = totalScore;
+          bestCampus = item;
+          matchedCampusTokens
+            ..clear()
+            ..addAll(localMatched);
+        }
+      }
+    }
+
+    if (bestCampus == null) return null;
+
+    // Bentuk label gedung yang rapi dari bagian non-kampus kueri
+    final buildingTokens = <String>[];
+    for (final tok in tokens) {
+      if (_universityAcronyms.containsKey(tok) &&
+          matchedCampusTokens.contains(tok)) {
+        continue;
+      }
+      if (tok == 'universitas' || tok == 'institut' || tok == 'politeknik') {
+        continue;
+      }
+      buildingTokens.add(tok);
+    }
+    if (buildingTokens.isEmpty) return null;
+
+    String formatBuildingPhrase(List<String> bTokens) {
+      return bTokens
+          .map((t) {
+            if (t == 'gd' || t == 'gdg') return 'Gedung';
+            if (t == 'perpus') return 'Perpustakaan';
+            if (t == 'lab') return 'Lab';
+            if (_facultyBuildingAcronyms.containsKey(t) && t.length <= 7) {
+              return t.toUpperCase();
+            }
+            if (t.length == 1) return t.toUpperCase();
+            return '${t[0].toUpperCase()}${t.substring(1)}';
+          })
+          .join(' ');
+    }
+
+    final buildingLabel = formatBuildingPhrase(buildingTokens);
+    final campusShortName = bestCampus.name.split('·').first.trim();
+    final safeId = 'cat_dyn_bldg_${normQ.replaceAll(' ', '_')}';
+
+    return PlaceSearchResult(
+      id: safeId,
+      name: '$buildingLabel · $campusShortName',
+      subtitle: 'Area Kampus · ${bestCampus.subtitle}',
+      position: bestCampus.position,
+      category: WaypointCategory.campus,
+      categoryBadge: 'Gedung Kampus · Fakultas',
+      source: 'catalog_building',
+      keywords: '$normQ ${bestCampus.keywords}',
+    );
+  }
+
+  /// Mencari nama jalan, komplek/perumahan, kampung, fakultas/gedung kampus (termasuk
+  /// FKIP UNIBA, FIKES UNIBA, Gedung A-D, Rektorat, Auditorium), kecamatan/daerah,
+  /// transportasi, fasilitas umum, hingga gunung & laut secara real-time.
   Future<List<PlaceSearchResult>> search(
     String rawQuery, {
     Duration timeout = const Duration(seconds: 7),
@@ -286,62 +618,60 @@ class PlaceSearchService {
       return localMatches;
     }
 
-    final expanded = expandIndonesianQuery(query);
-    final queriesToRun = <String>[
-      query,
-      if (expanded.toLowerCase() != query.toLowerCase()) expanded,
-    ];
+    final queriesToRun = buildSearchQueryVariants(query);
 
     // Jalankan multi-provider secara paralel (ArcGIS Suggest+Find + Photon + Nominatim)
-    // untuk kelengkapan & autocomplete prefix setara Google Maps di Web maupun Mobile.
+    // memakai varian hibrida (ekspansi kampus saja & fakultas/gedung saja) agar gedung
+    // di dalam kampus di seluruh Pulau Jawa mudah ditemukan setara Google Maps.
     final futures = <Future<List<PlaceSearchResult>>>[
-      _searchArcGisSuggest(query, timeout: timeout),
+      for (final q in queriesToRun.take(2))
+        _searchArcGisSuggest(q, timeout: timeout),
       for (final q in queriesToRun) ...[
         _searchArcGis(q, timeout: timeout),
         _searchPhoton(q, timeout: timeout),
       ],
-      _searchNominatim(queriesToRun.last, timeout: timeout),
-      if (queriesToRun.length > 1)
-        _searchNominatim(queriesToRun.first, timeout: timeout),
+      for (final q in queriesToRun.take(3))
+        _searchNominatim(q, timeout: timeout),
     ];
 
     final batches = await Future.wait<List<PlaceSearchResult>>(futures);
 
     final merged = <PlaceSearchResult>[];
-    final seenCoords = <LatLng>[];
-    final seenNames = <String>{};
+    final seenEntries = <(String normName, LatLng pos)>[];
 
     void addUnique(PlaceSearchResult item) {
       if (!SerangGeoBounds.contains(item.position)) return;
       final normName = _normalize(item.name);
-      final tooCloseSameName = seenNames.contains(normName) &&
-          seenCoords.any((p) => haversineDistanceKm(p, item.position) < 0.25);
-      if (tooCloseSameName) return;
-
-      final exactCoordDup = seenCoords.any(
-        (p) =>
-            haversineDistanceKm(p, item.position) < 0.045 &&
-            normName == _normalize(item.name),
+      final isDup = seenEntries.any(
+        (e) =>
+            e.$1 == normName && haversineDistanceKm(e.$2, item.position) < 0.25,
       );
-      if (exactCoordDup) return;
+      if (isDup) return;
 
-      seenNames.add(normName);
-      seenCoords.add(item.position);
+      seenEntries.add((normName, item.position));
       merged.add(item);
     }
 
-    // Prioritaskan kecocokan katalog instan (FIKES UNIBA, kampus lokal, gunung/laut) terlebih dahulu,
-    // lalu gabungkan dengan seluruh hasil online real-time dari ArcGIS, Photon, & Nominatim.
+    // 1. Katalog instan terverifikasi (bukan hasil sintesis dinamis) tampil paling atas.
     for (final item in localMatches) {
-      addUnique(item);
+      if (item.source != 'catalog_building') {
+        addUnique(item);
+      }
     }
+    // 2. Hasil online real-time dari ArcGIS, Photon, & Nominatim (bila menemukan gedung spesifik di OSM/ArcGIS).
     for (final batch in batches) {
       for (final item in batch) {
         addUnique(item);
       }
     }
+    // 3. Fallback resolver gedung kampus dinamis (bila gedung internal belum dipetakan di OSM/ArcGIS).
+    for (final item in localMatches) {
+      if (item.source == 'catalog_building') {
+        addUnique(item);
+      }
+    }
 
-    final finalResults = List<PlaceSearchResult>.unmodifiable(merged.take(18));
+    final finalResults = List<PlaceSearchResult>.unmodifiable(merged.take(22));
 
     if (finalResults.isNotEmpty) {
       if (_cache.length >= 80) {
@@ -813,13 +1143,15 @@ class PlaceSearchService {
       return (WaypointCategory.transit, 'Transportasi');
     }
 
-    // 2. Kampus / Fakultas / Perguruan Tinggi
-    if (osmValue == 'university' ||
+    // 2. Kampus / Fakultas / Gedung Kampus / Perguruan Tinggi
+    final isCampusContext =
+        osmValue == 'university' ||
         osmValue == 'college' ||
         placeType.contains('college') ||
         placeType.contains('university') ||
         text.contains('universitas') ||
         text.contains('fakultas') ||
+        text.contains('fkip') ||
         text.contains('fikes') ||
         text.contains('uniba') ||
         text.contains('unpam') ||
@@ -838,8 +1170,40 @@ class PlaceSearchService {
         text.contains('itb') ||
         text.contains('ugm') ||
         text.contains('its ') ||
-        text.contains('undip')) {
-      return (WaypointCategory.campus, 'Kampus · Pendidikan');
+        text.contains('undip') ||
+        text.contains('rektorat') ||
+        text.contains('dekanat') ||
+        text.contains('pascasarjana') ||
+        text.contains('labtek') ||
+        text.contains('balairung') ||
+        text.contains('fasilkom') ||
+        text.contains('filkom') ||
+        text.contains('fikom') ||
+        text.contains('faperta') ||
+        text.contains('febi') ||
+        text.contains('ftik') ||
+        text.contains('gedung kuliah');
+    if (isCampusContext) {
+      final isCampusBuilding =
+          text.contains('gedung') ||
+          text.contains('fakultas') ||
+          text.contains('fkip') ||
+          text.contains('fikes') ||
+          text.contains('rektorat') ||
+          text.contains('dekanat') ||
+          text.contains('auditorium') ||
+          text.contains('convention') ||
+          text.contains('perpustakaan') ||
+          text.contains('laboratorium') ||
+          text.contains('labtek') ||
+          text.contains('balairung') ||
+          text.contains('gku') ||
+          text.contains('gkb') ||
+          text.contains('pascasarjana');
+      return (
+        WaypointCategory.campus,
+        isCampusBuilding ? 'Gedung Kampus · Fakultas' : 'Kampus · Pendidikan',
+      );
     }
 
     // 3. Sekolah / Madrasah / Pesantren
@@ -970,747 +1334,4 @@ class PlaceSearchService {
     }
     return '';
   }
-
-  /// Direktori instan lokal (tidak memenuhi peta default) untuk kampus/fakultas lokal Banten & Jawa
-  /// (termasuk FIKES UNIBA, UNIBA, UNBAJA, Faletehan, UPG, Poltekkes, UI, ITB, UGM, dll.),
-  /// kecamatan/daerah, serta titik gunung & laut untuk pengujian peringatan tanpa jalur.
-  static const List<PlaceSearchResult> _instantJavaCatalog = [
-    // --- KAMPUS & FAKULTAS SERANG / BANTEN ---
-    PlaceSearchResult(
-      id: 'cat_unpam_serang',
-      name: 'Universitas Pamulang (UNPAM) Kampus Serang',
-      subtitle: 'Jl. Raya Serang - Jakarta, Kalodran, Walantaka, Kota Serang, Banten',
-      position: LatLng(-6.12020, 106.21550),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'unpam serang psdku kampus 4 universitas pamulang kalodran walantaka banten',
-    ),
-    PlaceSearchResult(
-      id: 'cat_unpam_pusat',
-      name: 'Universitas Pamulang (UNPAM) Kampus 1 Pusat',
-      subtitle: 'Jl. Surya Kencana No. 1, Pamulang Barat, Tangerang Selatan, Banten',
-      position: LatLng(-6.34450, 106.73730),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'unpam pusat kampus 1 universitas pamulang tangsel tangerang selatan surya kencana',
-    ),
-    PlaceSearchResult(
-      id: 'cat_unpam_viktor',
-      name: 'Universitas Pamulang (UNPAM) Kampus 2 Viktor',
-      subtitle: 'Jl. Raya Puspiptek, Buaran, Pamulang, Tangerang Selatan, Banten',
-      position: LatLng(-6.35500, 106.68800),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'unpam viktor kampus 2 universitas pamulang puspiptek buaran tangsel',
-    ),
-    PlaceSearchResult(
-      id: 'cat_umt_tangerang',
-      name: 'Universitas Muhammadiyah Tangerang (UMT)',
-      subtitle: 'Jl. Perintis Kemerdekaan I No. 33, Cikokol, Kota Tangerang, Banten',
-      position: LatLng(-6.18690, 106.63170),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'umt universitas muhammadiyah tangerang cikokol banten',
-    ),
-    PlaceSearchResult(
-      id: 'cat_unis_tangerang',
-      name: 'Universitas Islam Syekh-Yusuf (UNIS) Tangerang',
-      subtitle: 'Jl. Maulana Yusuf No. 10, Babakan, Kota Tangerang, Banten',
-      position: LatLng(-6.18520, 106.63480),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'unis universitas islam syekh yusuf tangerang babakan banten',
-    ),
-    PlaceSearchResult(
-      id: 'cat_binus_alsut',
-      name: 'BINUS University @Alam Sutera',
-      subtitle: 'Jl. Jalur Sutera Barat Kav. 21, Alam Sutera, Kota Tangerang, Banten',
-      position: LatLng(-6.22360, 106.64910),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'binus bina nusantara alam sutera tangerang banten',
-    ),
-    PlaceSearchResult(
-      id: 'cat_pkn_stan',
-      name: 'PKN STAN (Bintaro)',
-      subtitle: 'Jl. Bintaro Utama Sektor 5, Pondok Aren, Tangerang Selatan, Banten',
-      position: LatLng(-6.26620, 106.73270),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'pkn stan politeknik keuangan negara bintaro tangsel',
-    ),
-    PlaceSearchResult(
-      id: 'cat_upj_bintaro',
-      name: 'Universitas Pembangunan Jaya (UPJ)',
-      subtitle: 'Jl. Cendrawasih Raya, Bintaro Jaya, Tangerang Selatan, Banten',
-      position: LatLng(-6.29250, 106.72540),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'upj universitas pembangunan jaya bintaro tangsel',
-    ),
-    PlaceSearchResult(
-      id: 'cat_fikes_uniba',
-      name: 'FIKES UNIBA (Fakultas Ilmu Kesehatan Universitas Bina Bangsa)',
-      subtitle: 'Jl. Raya Serang - Jakarta KM 03, Panancangan, Kota Serang, Banten',
-      position: LatLng(-6.12057, 106.19100),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Fakultas Kesehatan',
-      source: 'catalog',
-      keywords: 'fikes uniba fakultas ilmu kesehatan universitas bina bangsa pakupatan panancangan serang',
-    ),
-    PlaceSearchResult(
-      id: 'cat_fikes_uniba_bhayangkara',
-      name: 'Gedung FIKES UNIBA · Kawasan Bhayangkara',
-      subtitle: 'Jl. Bhayangkara, Cipocok Jaya, Kota Serang, Banten',
-      position: LatLng(-6.12920, 106.17450),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Fakultas Kesehatan',
-      source: 'catalog',
-      keywords: 'fikes uniba bhayangkara cipocok jaya fakultas kesehatan bina bangsa',
-    ),
-    PlaceSearchResult(
-      id: 'cat_uniba_utama',
-      name: 'Universitas Bina Bangsa (UNIBA)',
-      subtitle: 'Jl. Raya Serang - Jakarta KM 03 No. 1B, Panancangan, Kota Serang',
-      position: LatLng(-6.12057, 106.19100),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'uniba universitas bina bangsa serang pakupatan panancangan fikes feb fkip fh',
-    ),
-    PlaceSearchResult(
-      id: 'cat_unbaja_1',
-      name: 'Universitas Banten Jaya (UNBAJA) Kampus 1',
-      subtitle: 'Jl. Ciwaru Raya No. 73, Cipare, Kota Serang, Banten',
-      position: LatLng(-6.11693, 106.15385),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'unbaja universitas banten jaya ciwaru cipare serang',
-    ),
-    PlaceSearchResult(
-      id: 'cat_unbaja_2',
-      name: 'Universitas Banten Jaya (UNBAJA) Kampus 2',
-      subtitle: 'Jl. Syekh Nawawi Al-Bantani, Cipocok Jaya, Kota Serang',
-      position: LatLng(-6.13550, 106.17750),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'unbaja kampus 2 universitas banten jaya cipocok serang',
-    ),
-    PlaceSearchResult(
-      id: 'cat_faletehan',
-      name: 'Universitas Faletehan (FIKES & Keperawatan)',
-      subtitle: 'Jl. Raya Cilegon KM 06, Pelamunan, Kramatwatu, Kab. Serang',
-      position: LatLng(-6.07371, 106.12446),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Fakultas Kesehatan',
-      source: 'catalog',
-      keywords: 'universitas faletehan fikes stikes keperawatan pelamunan kramatwatu serang',
-    ),
-    PlaceSearchResult(
-      id: 'cat_upg',
-      name: 'Universitas Primagraha (UPG)',
-      subtitle: 'Jl. Trip Jamaksari No. 1A, Kaligandu, Kota Serang, Banten',
-      position: LatLng(-6.11674, 106.17055),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'upg universitas primagraha kaligandu trip jamaksari serang',
-    ),
-    PlaceSearchResult(
-      id: 'cat_poltekkes_banten',
-      name: 'Poltekkes Kemenkes Banten',
-      subtitle: 'Jl. Syekh Moh. Nawawi Albantani No. 12, Banjarsari, Kota Serang',
-      position: LatLng(-6.13901, 106.19906),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Kesehatan',
-      source: 'catalog',
-      keywords: 'poltekkes kemenkes banten fikes kesehatan banjarsari cipocok serang',
-    ),
-    PlaceSearchResult(
-      id: 'cat_untirta_pakupatan',
-      name: 'UNTIRTA Kampus A Pakupatan',
-      subtitle: 'Jl. Raya Jakarta KM 04, Panancangan, Kota Serang, Banten',
-      position: LatLng(-6.12130, 106.19450),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'untirta pakupatan universitas sultan ageng tirtayasa serang fikes fk',
-    ),
-    PlaceSearchResult(
-      id: 'cat_untirta_cilegon',
-      name: 'UNTIRTA Fakultas Teknik (Cilegon)',
-      subtitle: 'Jl. Jenderal Sudirman KM 03, Kota Cilegon, Banten',
-      position: LatLng(-6.01940, 106.03320),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'untirta teknik ft cilegon universitas sultan ageng tirtayasa',
-    ),
-    PlaceSearchResult(
-      id: 'cat_uin_ciceri',
-      name: 'UIN SMH Banten Kampus 1 (Ciceri)',
-      subtitle: 'Jl. Jenderal Sudirman No. 30, Ciceri, Kota Serang, Banten',
-      position: LatLng(-6.12190, 106.16670),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'uin smh banten kampus 1 ciceri sultan maulana hasanuddin serang',
-    ),
-    PlaceSearchResult(
-      id: 'cat_ut_serang',
-      name: 'Universitas Terbuka (UT) Serang',
-      subtitle: 'Jl. Raya Jakarta KM 07, Kalodran, Walantaka, Kota Serang',
-      position: LatLng(-6.12280, 106.21080),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'ut serang universitas terbuka kalodran walantaka',
-    ),
-    PlaceSearchResult(
-      id: 'cat_stikes_salsabila',
-      name: 'STIKes Salsabila Serang',
-      subtitle: 'Jl. Raya Serang - Pandeglang KM 06, Kemanisan, Curug, Kota Serang',
-      position: LatLng(-6.16120, 106.15700),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Kesehatan',
-      source: 'catalog',
-      keywords: 'stikes salsabila serang kesehatan kebidanan farmasi curug',
-    ),
-
-    // --- KAMPUS BESAR PULAU JAWA ---
-    PlaceSearchResult(
-      id: 'cat_ui_depok',
-      name: 'Universitas Indonesia (UI Depok)',
-      subtitle: 'Kampus Baru UI, Beji, Kota Depok, Jawa Barat',
-      position: LatLng(-6.36060, 106.82720),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'ui universitas indonesia depok fkm fk fikes kampus',
-    ),
-    PlaceSearchResult(
-      id: 'cat_itb_bandung',
-      name: 'Institut Teknologi Bandung (ITB)',
-      subtitle: 'Jl. Ganesa No. 10, Coblong, Kota Bandung, Jawa Barat',
-      position: LatLng(-6.89150, 107.61070),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'itb institut teknologi bandung ganesha coblong',
-    ),
-    PlaceSearchResult(
-      id: 'cat_unpad_jatinangor',
-      name: 'Universitas Padjadjaran (UNPAD Jatinangor)',
-      subtitle: 'Jl. Raya Bandung Sumedang KM 21, Jatinangor, Sumedang, Jawa Barat',
-      position: LatLng(-6.92610, 107.77470),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'unpad universitas padjadjaran jatinangor bandung sumedang',
-    ),
-    PlaceSearchResult(
-      id: 'cat_ipb_dramaga',
-      name: 'IPB University (Kampus Dramaga)',
-      subtitle: 'Jl. Raya Dramaga, Kab. Bogor, Jawa Barat',
-      position: LatLng(-6.55400, 106.72350),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'ipb institut pertanian bogor dramaga',
-    ),
-    PlaceSearchResult(
-      id: 'cat_ugm_yogya',
-      name: 'Universitas Gadjah Mada (UGM)',
-      subtitle: 'Bulaksumur, Sleman, DI Yogyakarta',
-      position: LatLng(-7.77130, 110.37750),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'ugm universitas gadjah mada yogyakarta jogja bulaksumur sleman',
-    ),
-    PlaceSearchResult(
-      id: 'cat_undip_semarang',
-      name: 'Universitas Diponegoro (UNDIP Tembalang)',
-      subtitle: 'Jl. Prof. Soedarto, Tembalang, Kota Semarang, Jawa Tengah',
-      position: LatLng(-7.05070, 110.43810),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'undip universitas diponegoro tembalang semarang',
-    ),
-    PlaceSearchResult(
-      id: 'cat_its_surabaya',
-      name: 'Institut Teknologi Sepuluh Nopember (ITS)',
-      subtitle: 'Keputih, Sukolilo, Kota Surabaya, Jawa Timur',
-      position: LatLng(-7.28230, 112.79490),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'its institut teknologi sepuluh nopember sukolilo surabaya',
-    ),
-    PlaceSearchResult(
-      id: 'cat_ub_malang',
-      name: 'Universitas Brawijaya (UB Malang)',
-      subtitle: 'Jl. Veteran, Lowokwaru, Kota Malang, Jawa Timur',
-      position: LatLng(-7.95250, 112.61390),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'ub universitas brawijaya malang fikes veteran',
-    ),
-    PlaceSearchResult(
-      id: 'cat_uph_karawaci',
-      name: 'Universitas Pelita Harapan (UPH Karawaci)',
-      subtitle: 'Lippo Village, Karawaci, Tangerang, Banten',
-      position: LatLng(-6.22860, 106.61050),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'uph universitas pelita harapan karawaci lippo tangerang',
-    ),
-    PlaceSearchResult(
-      id: 'cat_umn_serpong',
-      name: 'Universitas Multimedia Nusantara (UMN)',
-      subtitle: 'Gading Serpong, Kelapa Dua, Tangerang, Banten',
-      position: LatLng(-6.25640, 106.61840),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'umn universitas multimedia nusantara gading serpong tangerang',
-    ),
-    PlaceSearchResult(
-      id: 'cat_unj_jakarta',
-      name: 'Universitas Negeri Jakarta (UNJ)',
-      subtitle: 'Jl. Rawamangun Muka, Pulo Gadung, Jakarta Timur, DKI Jakarta',
-      position: LatLng(-6.19450, 106.87890),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'unj universitas negeri jakarta rawamangun',
-    ),
-    PlaceSearchResult(
-      id: 'cat_trisakti_jakarta',
-      name: 'Universitas Trisakti',
-      subtitle: 'Jl. Kyai Tapa No. 1, Grogol, Jakarta Barat, DKI Jakarta',
-      position: LatLng(-6.16840, 106.78910),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'trisakti universitas trisakti grogol jakarta barat',
-    ),
-    PlaceSearchResult(
-      id: 'cat_untar_jakarta',
-      name: 'Universitas Tarumanagara (UNTAR)',
-      subtitle: 'Jl. Letjen S. Parman No. 1, Grogol, Jakarta Barat, DKI Jakarta',
-      position: LatLng(-6.16950, 106.78920),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'untar universitas tarumanagara grogol jakarta barat',
-    ),
-    PlaceSearchResult(
-      id: 'cat_gunadarma_depok',
-      name: 'Universitas Gunadarma (Kampus D Margonda)',
-      subtitle: 'Jl. Margonda Raya No. 100, Beji, Kota Depok, Jawa Barat',
-      position: LatLng(-6.36860, 106.83330),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'gunadarma gundar margonda depok universitas',
-    ),
-    PlaceSearchResult(
-      id: 'cat_telkom_bandung',
-      name: 'Telkom University (Tel-U Bandung)',
-      subtitle: 'Jl. Telekomunikasi No. 1, Bojongsoang, Kab. Bandung, Jawa Barat',
-      position: LatLng(-6.97330, 107.63030),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'telkom university telu bojongsoang dayeuhkolot bandung',
-    ),
-    PlaceSearchResult(
-      id: 'cat_upi_bandung',
-      name: 'Universitas Pendidikan Indonesia (UPI Bandung)',
-      subtitle: 'Jl. Dr. Setiabudi No. 229, Sukasari, Kota Bandung, Jawa Barat',
-      position: LatLng(-6.86110, 107.59430),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'upi universitas pendidikan indonesia setiabudi bandung',
-    ),
-    PlaceSearchResult(
-      id: 'cat_unsoed_purwokerto',
-      name: 'Universitas Jenderal Soedirman (UNSOED)',
-      subtitle: 'Jl. Prof. Dr. HR Boenyamin, Purwokerto Utara, Banyumas, Jawa Tengah',
-      position: LatLng(-7.40830, 109.25440),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'unsoed universitas jenderal soedirman purwokerto banyumas',
-    ),
-    PlaceSearchResult(
-      id: 'cat_unnes_semarang',
-      name: 'Universitas Negeri Semarang (UNNES)',
-      subtitle: 'Sekaran, Gunungpati, Kota Semarang, Jawa Tengah',
-      position: LatLng(-7.05050, 110.39240),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'unnes universitas negeri semarang sekaran gunungpati',
-    ),
-    PlaceSearchResult(
-      id: 'cat_uny_yogya',
-      name: 'Universitas Negeri Yogyakarta (UNY)',
-      subtitle: 'Jl. Colombo No. 1, Karangmalang, Sleman, DI Yogyakarta',
-      position: LatLng(-7.77450, 110.38600),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'uny universitas negeri yogyakarta jogja karangmalang',
-    ),
-    PlaceSearchResult(
-      id: 'cat_uns_solo',
-      name: 'Universitas Sebelas Maret (UNS Surakarta)',
-      subtitle: 'Jl. Ir. Sutami No. 36, Jebres, Kota Surakarta, Jawa Tengah',
-      position: LatLng(-7.55940, 110.85650),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'uns universitas sebelas maret solo surakarta kentingan',
-    ),
-    PlaceSearchResult(
-      id: 'cat_unair_surabaya',
-      name: 'Universitas Airlangga (UNAIR Surabaya)',
-      subtitle: 'Jl. Airlangga No. 4-6, Gubeng, Kota Surabaya, Jawa Timur',
-      position: LatLng(-7.27220, 112.75860),
-      category: WaypointCategory.campus,
-      categoryBadge: 'Kampus · Pendidikan',
-      source: 'catalog',
-      keywords: 'unair universitas airlangga surabaya gubeng mulyorejo',
-    ),
-
-    // --- DAERAH / KECAMATAN / KOTA PENTING BANTEN & PULAU JAWA ---
-    PlaceSearchResult(
-      id: 'cat_pandeglang',
-      name: 'Alun-Alun Pandeglang',
-      subtitle: 'Kec. Pandeglang, Kab. Pandeglang, Banten',
-      position: LatLng(-6.30840, 106.10660),
-      category: WaypointCategory.hub,
-      categoryBadge: 'Daerah / Wilayah',
-      source: 'catalog',
-      keywords: 'pandeglang alun alun banten kota',
-    ),
-    PlaceSearchResult(
-      id: 'cat_rangkasbitung',
-      name: 'Rangkasbitung (Kab. Lebak)',
-      subtitle: 'Alun-Alun & Stasiun Rangkasbitung, Lebak, Banten',
-      position: LatLng(-6.35320, 106.25040),
-      category: WaypointCategory.hub,
-      categoryBadge: 'Daerah / Wilayah',
-      source: 'catalog',
-      keywords: 'rangkasbitung lebak stasiun alun alun banten',
-    ),
-    PlaceSearchResult(
-      id: 'cat_merak',
-      name: 'Pelabuhan Merak',
-      subtitle: 'Pulo Merak, Kota Cilegon, Banten',
-      position: LatLng(-5.93090, 105.99770),
-      category: WaypointCategory.transit,
-      categoryBadge: 'Transportasi',
-      source: 'catalog',
-      keywords: 'pelabuhan merak pulo merak cilegon penyeberangan ferry',
-    ),
-    PlaceSearchResult(
-      id: 'cat_bsd_serpong',
-      name: 'BSD City · Serpong',
-      subtitle: 'Tangerang Selatan, Banten',
-      position: LatLng(-6.30160, 106.65250),
-      category: WaypointCategory.hub,
-      categoryBadge: 'Daerah / Wilayah',
-      source: 'catalog',
-      keywords: 'bsd city serpong tangsel tangerang selatan aeon ice',
-    ),
-    PlaceSearchResult(
-      id: 'cat_tunjung_teja',
-      name: 'Tunjung Teja',
-      subtitle: 'Kec. Tunjung Teja, Kab. Serang, Banten',
-      position: LatLng(-6.27920, 106.22480),
-      category: WaypointCategory.hub,
-      categoryBadge: 'Daerah / Wilayah',
-      source: 'catalog',
-      keywords: 'tunjung teja bojong menteng serang banten',
-    ),
-    PlaceSearchResult(
-      id: 'cat_cikeusal',
-      name: 'Cikeusal',
-      subtitle: 'Kec. Cikeusal, Kab. Serang, Banten',
-      position: LatLng(-6.24550, 106.26500),
-      category: WaypointCategory.hub,
-      categoryBadge: 'Daerah / Wilayah',
-      source: 'catalog',
-      keywords: 'cikeusal kab serang banten',
-    ),
-    PlaceSearchResult(
-      id: 'cat_jawilan',
-      name: 'Jawilan',
-      subtitle: 'Kec. Jawilan, Kab. Serang, Banten',
-      position: LatLng(-6.25820, 106.35400),
-      category: WaypointCategory.hub,
-      categoryBadge: 'Daerah / Wilayah',
-      source: 'catalog',
-      keywords: 'jawilan kopo kab serang banten',
-    ),
-    PlaceSearchResult(
-      id: 'cat_padarincang',
-      name: 'Padarincang',
-      subtitle: 'Kec. Padarincang, Kab. Serang, Banten',
-      position: LatLng(-6.20820, 105.96320),
-      category: WaypointCategory.hub,
-      categoryBadge: 'Daerah / Wilayah',
-      source: 'catalog',
-      keywords: 'padarincang ciomas rawa danau serang banten',
-    ),
-    PlaceSearchResult(
-      id: 'cat_cinangka',
-      name: 'Cinangka · Pantai Karang Bolong',
-      subtitle: 'Kec. Cinangka, Kab. Serang, Banten',
-      position: LatLng(-6.17850, 105.85480),
-      category: WaypointCategory.park,
-      categoryBadge: 'Wisata / Alam',
-      source: 'catalog',
-      keywords: 'cinangka karang bolong anyer carita serang',
-    ),
-    PlaceSearchResult(
-      id: 'cat_pontang',
-      name: 'Pontang · Tirtayasa',
-      subtitle: 'Kec. Pontang, Kab. Serang, Banten',
-      position: LatLng(-6.02820, 106.27120),
-      category: WaypointCategory.hub,
-      categoryBadge: 'Daerah / Wilayah',
-      source: 'catalog',
-      keywords: 'pontang tirtayasa tanara serang utara',
-    ),
-    PlaceSearchResult(
-      id: 'cat_mancak',
-      name: 'Mancak',
-      subtitle: 'Kec. Mancak, Kab. Serang, Banten',
-      position: LatLng(-6.09150, 106.02250),
-      category: WaypointCategory.hub,
-      categoryBadge: 'Daerah / Wilayah',
-      source: 'catalog',
-      keywords: 'mancak waringinkurung gunungsari serang',
-    ),
-    PlaceSearchResult(
-      id: 'cat_soetta',
-      name: 'Bandara Soekarno-Hatta (CGK)',
-      subtitle: 'Tangerang, Banten · Bandara Internasional',
-      position: LatLng(-6.12560, 106.65590),
-      category: WaypointCategory.transit,
-      categoryBadge: 'Transportasi',
-      source: 'catalog',
-      keywords: 'bandara soekarno hatta soetta cgk airport tangerang jakarta',
-    ),
-    PlaceSearchResult(
-      id: 'cat_gambir',
-      name: 'Stasiun Gambir',
-      subtitle: 'Gambir, Jakarta Pusat, DKI Jakarta',
-      position: LatLng(-6.17670, 106.83060),
-      category: WaypointCategory.transit,
-      categoryBadge: 'Transportasi',
-      source: 'catalog',
-      keywords: 'stasiun gambir kereta jakarta pusat monas',
-    ),
-    PlaceSearchResult(
-      id: 'cat_sukabumi',
-      name: 'Kota Sukabumi',
-      subtitle: 'Cikole, Kota Sukabumi, Jawa Barat',
-      position: LatLng(-6.92770, 106.93000),
-      category: WaypointCategory.hub,
-      categoryBadge: 'Daerah / Wilayah',
-      source: 'catalog',
-      keywords: 'sukabumi kota jawa barat cikole',
-    ),
-    PlaceSearchResult(
-      id: 'cat_garut',
-      name: 'Kota Garut',
-      subtitle: 'Garut Kota, Kab. Garut, Jawa Barat',
-      position: LatLng(-7.22790, 107.90870),
-      category: WaypointCategory.hub,
-      categoryBadge: 'Daerah / Wilayah',
-      source: 'catalog',
-      keywords: 'garut jawa barat alun alun',
-    ),
-    PlaceSearchResult(
-      id: 'cat_tasikmalaya',
-      name: 'Kota Tasikmalaya',
-      subtitle: 'Cihideung, Kota Tasikmalaya, Jawa Barat',
-      position: LatLng(-7.32740, 108.22070),
-      category: WaypointCategory.hub,
-      categoryBadge: 'Daerah / Wilayah',
-      source: 'catalog',
-      keywords: 'tasikmalaya tasik jawa barat',
-    ),
-    PlaceSearchResult(
-      id: 'cat_purwokerto',
-      name: 'Purwokerto (Banyumas)',
-      subtitle: 'Alun-Alun Purwokerto, Banyumas, Jawa Tengah',
-      position: LatLng(-7.42450, 109.23960),
-      category: WaypointCategory.hub,
-      categoryBadge: 'Daerah / Wilayah',
-      source: 'catalog',
-      keywords: 'purwokerto banyumas jawa tengah unsoed',
-    ),
-    PlaceSearchResult(
-      id: 'cat_tegal',
-      name: 'Kota Tegal',
-      subtitle: 'Alun-Alun Tegal, Jawa Tengah',
-      position: LatLng(-6.86940, 109.14020),
-      category: WaypointCategory.hub,
-      categoryBadge: 'Daerah / Wilayah',
-      source: 'catalog',
-      keywords: 'tegal brebes pantura jawa tengah',
-    ),
-    PlaceSearchResult(
-      id: 'cat_pekalongan',
-      name: 'Kota Pekalongan',
-      subtitle: 'Pekalongan Barat, Jawa Tengah',
-      position: LatLng(-6.88980, 109.67460),
-      category: WaypointCategory.hub,
-      categoryBadge: 'Daerah / Wilayah',
-      source: 'catalog',
-      keywords: 'pekalongan batang pantura jawa tengah',
-    ),
-    PlaceSearchResult(
-      id: 'cat_banyuwangi',
-      name: 'Banyuwangi (Ketapang)',
-      subtitle: 'Kab. Banyuwangi, Jawa Timur',
-      position: LatLng(-8.21920, 114.36910),
-      category: WaypointCategory.hub,
-      categoryBadge: 'Daerah / Wilayah',
-      source: 'catalog',
-      keywords: 'banyuwangi ketapang jawa timur ujung timur',
-    ),
-
-    // --- AREA LAUT, PULAU, & GUNUNG (TANPA JALUR MOTOR -> PERINGATAN + JALUR TITIK-TITIK) ---
-    PlaceSearchResult(
-      id: 'cat_laut_jawa',
-      name: 'Laut Jawa (Perairan Utara)',
-      subtitle: 'Perairan Laut Jawa · Area Tanpa Jalur Motor',
-      position: LatLng(-5.55000, 106.45000),
-      category: WaypointCategory.park,
-      categoryBadge: 'Perairan / Laut',
-      source: 'catalog',
-      keywords: 'laut jawa perairan utara laut tengah laut',
-    ),
-    PlaceSearchResult(
-      id: 'cat_selat_sunda',
-      name: 'Selat Sunda (Perairan Barat Banten)',
-      subtitle: 'Perairan Selat Sunda · Area Tanpa Jalur Motor',
-      position: LatLng(-6.10000, 105.55000),
-      category: WaypointCategory.park,
-      categoryBadge: 'Perairan / Laut',
-      source: 'catalog',
-      keywords: 'selat sunda laut barat banten krakatau',
-    ),
-    PlaceSearchResult(
-      id: 'cat_samudra_hindia',
-      name: 'Samudra Hindia (Laut Selatan Jawa)',
-      subtitle: 'Perairan Selatan Jawa · Area Tanpa Jalur Motor',
-      position: LatLng(-8.35000, 109.50000),
-      category: WaypointCategory.park,
-      categoryBadge: 'Perairan / Laut',
-      source: 'catalog',
-      keywords: 'samudra hindia laut selatan jawa perairan',
-    ),
-    PlaceSearchResult(
-      id: 'cat_pulau_tunda',
-      name: 'Pulau Tunda (Kab. Serang)',
-      subtitle: 'Perairan Utara Serang · Pulau Terpisah Laut',
-      position: LatLng(-5.81400, 106.27600),
-      category: WaypointCategory.park,
-      categoryBadge: 'Pulau / Perairan',
-      source: 'catalog',
-      keywords: 'pulau tunda serang banten laut jawa wisata bahari',
-    ),
-    PlaceSearchResult(
-      id: 'cat_pulau_panjang',
-      name: 'Pulau Panjang (Bojonegara)',
-      subtitle: 'Teluk Banten · Pulau Terpisah Laut',
-      position: LatLng(-5.93200, 106.15300),
-      category: WaypointCategory.park,
-      categoryBadge: 'Pulau / Perairan',
-      source: 'catalog',
-      keywords: 'pulau panjang bojonegara serang banten laut',
-    ),
-    PlaceSearchResult(
-      id: 'cat_gunung_karang',
-      name: 'Puncak Gunung Karang',
-      subtitle: 'Kab. Pandeglang, Banten · Jalur Pendakian (Non-Motor)',
-      position: LatLng(-6.27000, 106.04190),
-      category: WaypointCategory.park,
-      categoryBadge: 'Gunung · Pendakian',
-      source: 'catalog',
-      keywords: 'gunung karang puncak pandeglang banten mendaki pendakian',
-    ),
-    PlaceSearchResult(
-      id: 'cat_gunung_pulosari',
-      name: 'Puncak Gunung Pulosari',
-      subtitle: 'Kab. Pandeglang, Banten · Jalur Pendakian (Non-Motor)',
-      position: LatLng(-6.34220, 105.97560),
-      category: WaypointCategory.park,
-      categoryBadge: 'Gunung · Pendakian',
-      source: 'catalog',
-      keywords: 'gunung pulosari kawah pandeglang banten pendakian',
-    ),
-    PlaceSearchResult(
-      id: 'cat_gunung_gede',
-      name: 'Puncak Gunung Gede Pangrango',
-      subtitle: 'Cianjur / Bogor, Jawa Barat · Jalur Pendakian',
-      position: LatLng(-6.78970, 106.98170),
-      category: WaypointCategory.park,
-      categoryBadge: 'Gunung · Pendakian',
-      source: 'catalog',
-      keywords: 'gunung gede pangrango puncak cianjur bogor pendakian',
-    ),
-    PlaceSearchResult(
-      id: 'cat_gunung_merapi',
-      name: 'Puncak Gunung Merapi',
-      subtitle: 'Sleman / Boyolali, DIY · Jalur Pendakian (Non-Motor)',
-      position: LatLng(-7.54070, 110.44570),
-      category: WaypointCategory.park,
-      categoryBadge: 'Gunung · Pendakian',
-      source: 'catalog',
-      keywords: 'gunung merapi puncak yogyakarta jogja sleman boyolali',
-    ),
-    PlaceSearchResult(
-      id: 'cat_gunung_bromo',
-      name: 'Kawah Gunung Bromo',
-      subtitle: 'Probolinggo, Jawa Timur · Jalur Jalan Kaki',
-      position: LatLng(-7.94250, 112.95300),
-      category: WaypointCategory.park,
-      categoryBadge: 'Gunung · Pendakian',
-      source: 'catalog',
-      keywords: 'gunung bromo kawah probolinggo malang jawa timur',
-    ),
-    PlaceSearchResult(
-      id: 'cat_gunung_semeru',
-      name: 'Puncak Gunung Semeru (Mahameru)',
-      subtitle: 'Lumajang / Malang, Jawa Timur · Jalur Pendakian',
-      position: LatLng(-8.10770, 112.92240),
-      category: WaypointCategory.park,
-      categoryBadge: 'Gunung · Pendakian',
-      source: 'catalog',
-      keywords: 'gunung semeru mahameru puncak lumajang malang jawa timur',
-    ),
-  ];
 }
