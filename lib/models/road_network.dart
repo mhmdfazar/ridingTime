@@ -369,8 +369,8 @@ class RoadEdge {
   double get costMultiplier {
     final trafficMult = switch (traffic) {
       RoadTraffic.lancar => 1.0,
-      RoadTraffic.sedang => 1.55,
-      RoadTraffic.padat => 2.85,
+      RoadTraffic.sedang => 1.85,
+      RoadTraffic.padat => 4.5,
       RoadTraffic.blocked => double.infinity,
     };
     if (!trafficMult.isFinite) return double.infinity;

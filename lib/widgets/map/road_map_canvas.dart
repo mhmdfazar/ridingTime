@@ -654,6 +654,7 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
               ? const Color(0xFFFB923C)
               : const Color(0xFFEA580C);
           final baseRoadPolylines = <Polyline>[];
+          final obstacleHighlightPolylines = <Polyline>[];
           final oneWayMarkers = <Marker>[];
           final jalanTikusMarkers = <Marker>[];
           final blockedMarkers = <Marker>[];
@@ -748,14 +749,14 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
             }
 
             if (hasOneWay) {
-              baseRoadPolylines.add(
+              obstacleHighlightPolylines.add(
                 Polyline(
                   points: edge.directedGeometry,
-                  strokeWidth: hasObstacle ? 6.2 : 4.0,
+                  strokeWidth: hasObstacle ? 6.2 : 4.2,
                   strokeCap: StrokeCap.round,
                   strokeJoin: StrokeJoin.round,
                   color: oneWayColor.withValues(
-                    alpha: hasObstacle ? 0.45 : (isDark ? 0.86 : 0.78),
+                    alpha: hasObstacle ? 0.50 : (isDark ? 0.88 : 0.82),
                   ),
                 ),
               );
@@ -766,12 +767,12 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
                 oneWayMarkers.add(
                   Marker(
                     point: mid,
-                    width: 20,
-                    height: 20,
+                    width: 22,
+                    height: 22,
                     alignment: Alignment.center,
                     child: GestureDetector(
                       onTap: ctrl.isEditObstaclesMode
-                          ? () => ctrl.handleMapTap(mid)
+                          ? () => ctrl.editEdgeObstacleById(edge.id)
                           : null,
                       child: Container(
                         decoration: BoxDecoration(
@@ -804,13 +805,13 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
             }
 
             if (edge.traffic == RoadTraffic.blocked) {
-              baseRoadPolylines.add(
+              obstacleHighlightPolylines.add(
                 Polyline(
                   points: pts,
-                  strokeWidth: 4.2,
+                  strokeWidth: 4.8,
                   strokeCap: StrokeCap.round,
                   strokeJoin: StrokeJoin.round,
-                  color: colorScheme.error.withValues(alpha: 0.90),
+                  color: colorScheme.error.withValues(alpha: 0.95),
                   pattern: StrokePattern.dashed(segments: const [8, 6]),
                 ),
               );
@@ -818,10 +819,13 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
               blockedMarkers.add(
                 Marker(
                   point: mid,
-                  width: 24,
-                  height: 24,
+                  width: 26,
+                  height: 26,
                   child: GestureDetector(
-                    onTap: () => ctrl.handleMapTap(mid),
+                    onTap: () => ctrl.editEdgeObstacleById(
+                      edge.id,
+                      forceTool: ObstacleEditTool.traffic,
+                    ),
                     child: Container(
                       decoration: BoxDecoration(
                         color: colorScheme.error,
@@ -841,23 +845,23 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
                 ),
               );
             } else if (edge.traffic == RoadTraffic.padat) {
-              baseRoadPolylines.add(
+              obstacleHighlightPolylines.add(
+                Polyline(
+                  points: pts,
+                  strokeWidth: 4.6,
+                  strokeCap: StrokeCap.round,
+                  strokeJoin: StrokeJoin.round,
+                  color: palette.mapCongestionHigh.withValues(alpha: 0.90),
+                ),
+              );
+            } else if (edge.traffic == RoadTraffic.sedang) {
+              obstacleHighlightPolylines.add(
                 Polyline(
                   points: pts,
                   strokeWidth: 4.0,
                   strokeCap: StrokeCap.round,
                   strokeJoin: StrokeJoin.round,
-                  color: palette.mapCongestionHigh.withValues(alpha: 0.78),
-                ),
-              );
-            } else if (edge.traffic == RoadTraffic.sedang) {
-              baseRoadPolylines.add(
-                Polyline(
-                  points: pts,
-                  strokeWidth: 3.6,
-                  strokeCap: StrokeCap.round,
-                  strokeJoin: StrokeJoin.round,
-                  color: palette.mapCongestionMedium.withValues(alpha: 0.72),
+                  color: palette.mapCongestionMedium.withValues(alpha: 0.84),
                 ),
               );
             } else if (ctrl.isEditObstaclesMode && !hasOneWay) {
@@ -1432,6 +1436,13 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
                       PolylineLayer(
                         polylines: [
                           for (final pl in exploredPolylines)
+                            if (_hasValidPolylineCoords(pl.points)) pl,
+                        ],
+                      ),
+                    if (obstacleHighlightPolylines.isNotEmpty)
+                      PolylineLayer(
+                        polylines: [
+                          for (final pl in obstacleHighlightPolylines)
                             if (_hasValidPolylineCoords(pl.points)) pl,
                         ],
                       ),
@@ -2137,8 +2148,9 @@ class _ObstacleModeBanner extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final isOneWayTool = controller.obstacleEditTool == ObstacleEditTool.oneWay;
     final hintText = isOneWayTool
-        ? 'Ketuk ruas: 2 Arah → 1 Arah (→) → Balik Arah'
+        ? 'Ketuk ruas: 1 Arah (Lawan) → Balik Arah → 2 Arah'
         : 'Ketuk ruas: Lancar → Sedang → Padat → Tutup';
+    final notice = controller.lastObstacleEditNotice;
 
     return ConstrainedBox(
       constraints: BoxConstraints(maxWidth: isCompact ? 274 : 390),
@@ -2214,6 +2226,19 @@ class _ObstacleModeBanner extends StatelessWidget {
                 ),
               ],
             ),
+            if (notice != null && notice.isNotEmpty) ...[
+              const SizedBox(height: 5),
+              Text(
+                notice,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 9.8,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white.withValues(alpha: 0.92),
+                ),
+              ),
+            ],
           ],
         ),
       ),

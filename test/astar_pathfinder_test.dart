@@ -1223,4 +1223,95 @@ void main() {
       expect(aulaUnbaja.first.name, contains('UNBAJA'));
     });
   });
+
+  group('Edit Hambatan (Macet, Tutup, & 1 Arah) Instant Rerouting', () {
+    test('reroutes custom Serang Start -> Terminal Pakupatan immediately when active road is edited to blocked or 1-way', () async {
+      final ctrl = NavigationController(storage: HistoryStorage.memory());
+      await ctrl.storageReady;
+      addTearDown(ctrl.dispose);
+
+      // Replikasi persis skenario pengguna: Start titik bebas di Unyur/Lopang (-6.095, 106.142) -> Goal Terminal Pakupatan.
+      ctrl.setMapTapPickTarget(SearchPickTarget.origin);
+      ctrl.handleMapTap(const LatLng(-6.095, 106.142));
+      final wpPakupatan = ctrl.waypoints.firstWhere(
+        (w) => w.nodeId == 'n_pakupatan',
+      );
+      ctrl.selectWaypoint(wpPakupatan);
+
+      expect(ctrl.activeResult?.found, isTrue);
+      final initialEdges = List<String>.from(ctrl.activeResult!.edgePath);
+      expect(initialEdges.length, greaterThanOrEqualTo(4));
+
+      // Pilih ruas di tengah rute aktif (sekitar Kaligandu / Lopang).
+      final midEdgeId = initialEdges[initialEdges.length ~/ 2];
+      final midEdge = ctrl.map.edgeById(midEdgeId)!;
+      final tapPt = midEdge.midpoint;
+
+      // 1. Uji Edit Macet / Tutup: Lancar -> Sedang -> Padat -> Tutup (Blocked) wajib mengalihkan rute!
+      ctrl.toggleEditObstaclesMode();
+      ctrl.setObstacleEditTool(ObstacleEditTool.traffic);
+
+      bool sawDetourNotice = false;
+      ctrl.handleMapTap(tapPt); // Sedang
+      expect(ctrl.map.edgeById(midEdgeId)!.traffic, RoadTraffic.sedang);
+      if ((ctrl.lastObstacleEditNotice ?? '').contains('Rute dialihkan')) {
+        sawDetourNotice = true;
+      }
+
+      ctrl.handleMapTap(tapPt); // Padat
+      expect(ctrl.map.edgeById(midEdgeId)!.traffic, RoadTraffic.padat);
+      if ((ctrl.lastObstacleEditNotice ?? '').contains('Rute dialihkan')) {
+        sawDetourNotice = true;
+      }
+
+      ctrl.handleMapTap(tapPt); // Tutup (Blocked)
+      expect(ctrl.map.edgeById(midEdgeId)!.traffic, RoadTraffic.blocked);
+      if ((ctrl.lastObstacleEditNotice ?? '').contains('Rute dialihkan')) {
+        sawDetourNotice = true;
+      }
+      expect(ctrl.activeResult?.found, isTrue);
+      expect(ctrl.activeResult!.edgePath, isNot(contains(midEdgeId)));
+      expect(sawDetourNotice, isTrue);
+      expect(
+        ctrl.lastObstacleEditNotice,
+        anyOf(contains('Rute dialihkan'), contains('Rute menghindari ruas ini')),
+      );
+
+      // Ketukan ke-4 membuka kembali jalan menjadi Lancar.
+      ctrl.handleMapTap(tapPt);
+      expect(ctrl.map.edgeById(midEdgeId)!.traffic, RoadTraffic.lancar);
+
+      // 2. Uji Edit Arah Ruas (1 Arah): ketukan pertama pada ruas rute aktif langsung
+      //    menerapkan 1 arah berlawanan arus & langsung mengalihkan rute ke jalur lain!
+      ctrl.setObstacleEditTool(ObstacleEditTool.oneWay);
+      final activeBeforeOneWay = List<String>.from(ctrl.activeResult!.edgePath);
+      final oneWayTargetId = activeBeforeOneWay[activeBeforeOneWay.length ~/ 2];
+      final oneWayTargetEdge = ctrl.map.edgeById(oneWayTargetId)!;
+      final oneWayTapPt = oneWayTargetEdge.midpoint;
+
+      ctrl.handleMapTap(oneWayTapPt); // Ketukan 1: 1 Arah Lawan -> langsung dialihkan!
+      expect(ctrl.map.edgeById(oneWayTargetId)!.isOneWay, isTrue);
+      expect(ctrl.activeResult?.found, isTrue);
+      expect(ctrl.activeResult!.edgePath, isNot(contains(oneWayTargetId)));
+      expect(ctrl.lastObstacleEditNotice, contains('1 Arah (Lawan)'));
+      expect(ctrl.lastObstacleEditNotice, contains('Rute dialihkan'));
+
+      // Ketukan 2 membalik arah 1 arah; ketukan 3 mengembalikan menjadi 2 arah.
+      final firstDir = ctrl.map.edgeById(oneWayTargetId)!.oneWay;
+      ctrl.handleMapTap(oneWayTapPt);
+      final secondDir = ctrl.map.edgeById(oneWayTargetId)!.oneWay;
+      expect(secondDir, isNot(firstDir));
+      expect(secondDir, isNot(OneWayDirection.none));
+
+      ctrl.handleMapTap(oneWayTapPt);
+      expect(ctrl.map.edgeById(oneWayTargetId)!.oneWay, OneWayDirection.none);
+
+      // 3. Uji editEdgeObstacleById langsung pada ruas aktif (seperti mengetuk ikon blokade / panah 1 arah).
+      final directTargetId = ctrl.activeResult!.edgePath[
+          ctrl.activeResult!.edgePath.length ~/ 2];
+      ctrl.editEdgeObstacleById(directTargetId, forceTool: ObstacleEditTool.oneWay);
+      expect(ctrl.map.edgeById(directTargetId)!.isOneWay, isTrue);
+      expect(ctrl.activeResult!.edgePath, isNot(contains(directTargetId)));
+    });
+  });
 }

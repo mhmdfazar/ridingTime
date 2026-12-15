@@ -79,6 +79,9 @@ class NavigationController extends ChangeNotifier {
   String? _cachedGraphKey;
   final Map<String, Set<String>> _scopedCorridorEdgeIdsByPair =
       <String, Set<String>>{};
+  final Map<String, OneWayDirection> _oneWayCycleFirstDir =
+      <String, OneWayDirection>{};
+  String _lastObstacleEditNotice = '';
 
   late RoadNetworkMap _map;
   late String _initialOriginNodeId;
@@ -242,6 +245,8 @@ class NavigationController extends ChangeNotifier {
   bool get isOneWayMode => _isOneWayMode;
   bool get isJalanTikusMode => _isJalanTikusMode;
   ObstacleEditTool get obstacleEditTool => _obstacleEditTool;
+  String? get lastObstacleEditNotice =>
+      _lastObstacleEditNotice.isEmpty ? null : _lastObstacleEditNotice;
   int get activeOneWayEdgeCount => _map.activeOneWayCount;
   int get activeTrafficObstacleCount => _map.activeTrafficObstacleCount;
   int get jalanTikusEdgeCount => _map.jalanTikusCount;
@@ -511,6 +516,8 @@ class NavigationController extends ChangeNotifier {
     _cachedDynamicGraph = null;
     _cachedGraphKey = null;
     _scopedCorridorEdgeIdsByPair.clear();
+    _oneWayCycleFirstDir.clear();
+    _lastObstacleEditNotice = '';
     _phase = RidePhase.idle;
     searchProgress.value = 0.0;
     rideProgress.value = 0.0;
@@ -1451,7 +1458,7 @@ class NavigationController extends ChangeNotifier {
       if (_phase == RidePhase.arrived && _activeResult != null) {
         _riderOriginNodeId = _activeResult!.originNodeId;
       }
-      _runSearchTo(_selectedWaypoint!);
+      _runSearchTo(_selectedWaypoint!, preserveObstacleEdits: true);
     } else {
       notifyListeners();
     }
@@ -1492,6 +1499,8 @@ class NavigationController extends ChangeNotifier {
     _isEditObstaclesMode = !_isEditObstaclesMode;
     if (_isEditObstaclesMode) {
       _mapTapPickTarget = null;
+    } else {
+      _lastObstacleEditNotice = '';
     }
     notifyListeners();
   }
@@ -1517,6 +1526,8 @@ class NavigationController extends ChangeNotifier {
       _savedOneWayMode = _isOneWayMode;
       _isEditObstaclesMode = false;
       _isOneWayMode = false;
+      _oneWayCycleFirstDir.clear();
+      _lastObstacleEditNotice = '';
       _map = _buildCleanTrafficMap(_map);
     } else {
       _isOneWayMode = _savedOneWayMode;
@@ -1543,7 +1554,7 @@ class NavigationController extends ChangeNotifier {
       if (_phase == RidePhase.arrived && _activeResult != null) {
         _riderOriginNodeId = _activeResult!.originNodeId;
       }
-      _runSearchTo(_selectedWaypoint!);
+      _runSearchTo(_selectedWaypoint!, preserveObstacleEdits: true);
     } else {
       notifyListeners();
     }
@@ -1680,12 +1691,14 @@ class NavigationController extends ChangeNotifier {
     final existing = _map.nodeById(nodeId);
     if (existing != null && _map.edgesFrom(nodeId).isNotEmpty) return;
 
-    final nearest = <(RoadNode node, double distKm)>[];
+    final nearest = <(RoadNode node, double distKm, bool isSerangOsm)>[];
     for (final n in _map.nodes) {
       if (n.id == nodeId) continue;
+      if (n.id.startsWith('n_osrm_mid_')) continue;
       if (!SerangGeoBounds.isValidJavaCoord(n.position)) continue;
       final d = haversineDistanceKm(position, n.position);
-      nearest.add((n, d));
+      final isSerangOsm = _isRawSerangOsmNode(n.id);
+      nearest.add((n, d, isSerangOsm));
     }
     nearest.sort((a, b) => a.$2.compareTo(b.$2));
 
@@ -1702,8 +1715,13 @@ class NavigationController extends ChangeNotifier {
     for (int i = 0; i < anchors.length; i++) {
       final anchor = anchors[i].$1;
       final dKm = anchors[i].$2;
+      final isSerangOsmAnchor = anchors[i].$3;
       final mid = lerpLatLng(position, anchor.position, 0.5);
       final geom = <LatLng>[position, mid, anchor.position];
+      // Bila titik berada di dalam jangkauan jalan OSM Serang nyata (<= 1.2 km dari simpang OSM),
+      // sambungkan langsung ke jaringan 774 ruas OSM agar edit hambatan/macet/1-arah langsung
+      // dapat mengalihkan rute ke jalan-jalan alternatif di sekitarnya.
+      final snapDirectlyToOsm = isSerangOsmAnchor && dKm <= 1.2;
       newEdges.add(
         RoadEdge(
           id: 'e_dyn_conn_${nodeId}_${anchor.id}',
@@ -1713,7 +1731,7 @@ class NavigationController extends ChangeNotifier {
           traffic: RoadTraffic.lancar,
           geometry: geom,
           roadName: 'Akses menuju $label',
-          isOsrmSnapped: false,
+          isOsrmSnapped: snapDirectlyToOsm,
         ),
       );
     }
@@ -1852,15 +1870,7 @@ class NavigationController extends ChangeNotifier {
     }
 
     if (_isEditObstaclesMode) {
-      RoadEdge? hitEdge;
-      double bestEdgeKm = 0.85;
-      for (final edge in _map.edges) {
-        final d = edge.distanceToLatLngKm(tapPos);
-        if (d <= bestEdgeKm) {
-          bestEdgeKm = d;
-          hitEdge = edge;
-        }
-      }
+      final hitEdge = _pickObstacleEdgeForTap(tapPos);
       if (hitEdge != null) {
         if (_obstacleEditTool == ObstacleEditTool.oneWay) {
           _cycleEdgeOneWay(hitEdge);
@@ -1943,6 +1953,154 @@ class NavigationController extends ChangeNotifier {
     return best;
   }
 
+  /// Memilih ruas jalan yang paling akurat saat pengguna mengetuk peta di Mode Edit Hambatan:
+  /// 1. Ruas yang sudah pernah diedit (macet/tutup/1 arah) bila ketukan sangat dekat (<= 85 m),
+  ///    sehingga ketukan berulang pada ruas yang sama tetap melanjutkannya (Sedang -> Padat -> Tutup -> Lancar).
+  /// 2. Ruas pada rute aktif biru (`_activeResult.edgePath`) dalam radius 380 m agar mengetuk garis rute
+  ///    tidak pernah salah mengenai gang/ruas duplikat di bawahnya.
+  /// 3. Ruas jalan terlihat terdekat lainnya dalam radius 750 m.
+  RoadEdge? _pickObstacleEdgeForTap(LatLng tapPos) {
+    final activeEdgeIds = (_activeResult != null && _activeResult!.found)
+        ? _activeResult!.edgePath.toSet()
+        : const <String>{};
+    final activeDynPrefix = _selectedWaypoint != null
+        ? 'e_osrm_dyn_${_riderOriginNodeId}_${_selectedWaypoint!.nodeId}_'
+        : null;
+
+    RoadEdge? bestEdited;
+    double bestEditedKm = 0.085;
+    RoadEdge? bestActive;
+    double bestActiveKm = 0.38;
+    RoadEdge? bestAny;
+    double bestAnyKm = 0.75;
+
+    for (final edge in _map.edges) {
+      if (edge.isJalanTikus && !_isJalanTikusMode) continue;
+      // Abaikan edge dinamis bekas pasangan Start->Goal lain yang tidak relevan.
+      if (edge.id.startsWith('e_osrm_dyn_') &&
+          !activeEdgeIds.contains(edge.id) &&
+          (activeDynPrefix == null || !edge.id.startsWith(activeDynPrefix)) &&
+          edge.traffic == RoadTraffic.lancar &&
+          !edge.isOneWay) {
+        continue;
+      }
+
+      final d = edge.distanceToLatLngKm(tapPos);
+      final isEdited = edge.traffic != RoadTraffic.lancar || edge.isOneWay;
+      if (isEdited && d <= bestEditedKm) {
+        bestEditedKm = d;
+        bestEdited = edge;
+      }
+      if (activeEdgeIds.contains(edge.id) && d <= bestActiveKm) {
+        bestActiveKm = d;
+        bestActive = edge;
+      }
+      if (d <= bestAnyKm) {
+        bestAnyKm = d;
+        bestAny = edge;
+      }
+    }
+
+    if (bestEdited != null &&
+        (bestActive == null || bestEditedKm <= bestActiveKm + 0.015)) {
+      return bestEdited;
+    }
+    return bestActive ?? bestAny;
+  }
+
+  /// Mengedit langsung ruas tertentu berdasarkan [edgeId] (mis. saat mengetuk ikon
+  /// blokade merah atau panah 1 arah ungu di atas peta).
+  void editEdgeObstacleById(String edgeId, {ObstacleEditTool? forceTool}) {
+    final edge = _map.edgeById(edgeId);
+    if (edge == null) return;
+    final tool = forceTool ?? _obstacleEditTool;
+    if (tool == ObstacleEditTool.oneWay) {
+      _cycleEdgeOneWay(edge);
+    } else {
+      _cycleEdgeTraffic(edge);
+    }
+  }
+
+  /// Menemukan ruas jalan lain yang berhimpit di badan jalan fisik yang sama
+  /// (mis. ruas dinamis `e_osrm_dyn_*` di atas ruas OSM `e_osm_*`) agar pengeditan
+  /// macet/tutup/1 arah berlaku konsisten tanpa "bocor" lewat ruas tumpang tindih.
+  List<RoadEdge> _findCoLocatedRoadEdges(RoadEdge source) {
+    if (source.geometry.length < 2) return const [];
+    final overlaps = <RoadEdge>[];
+    final sourcePts = source.geometry;
+    final srcP25 = sourcePts[
+        (sourcePts.length * 0.25).floor().clamp(0, sourcePts.length - 1)];
+    final srcMid = source.midpoint;
+    final srcP75 = sourcePts[
+        (sourcePts.length * 0.75).floor().clamp(0, sourcePts.length - 1)];
+
+    for (final other in _map.edges) {
+      if (other.id == source.id || other.geometry.length < 2) continue;
+      if (other.isJalanTikus && !_isJalanTikusMode) continue;
+      final sourceIsDyn = source.id.startsWith('e_osrm_dyn_');
+      final otherIsDyn = other.id.startsWith('e_osrm_dyn_');
+      if (!sourceIsDyn && !otherIsDyn) continue;
+
+      final oPts = other.geometry;
+      final oP25 = oPts[(oPts.length * 0.25).floor().clamp(0, oPts.length - 1)];
+      final oMid = other.midpoint;
+      final oP75 = oPts[(oPts.length * 0.75).floor().clamp(0, oPts.length - 1)];
+
+      final otherOnSource =
+          source.distanceToLatLngKm(oP25) <= 0.11 &&
+          source.distanceToLatLngKm(oMid) <= 0.11 &&
+          source.distanceToLatLngKm(oP75) <= 0.11;
+      final sourceOnOther =
+          other.distanceToLatLngKm(srcP25) <= 0.11 &&
+          other.distanceToLatLngKm(srcMid) <= 0.11 &&
+          other.distanceToLatLngKm(srcP75) <= 0.11;
+
+      if (otherOnSource || sourceOnOther) {
+        overlaps.add(other);
+      }
+    }
+    return overlaps;
+  }
+
+  static OneWayDirection _alignOneWayDirection({
+    required RoadEdge referenceEdge,
+    required OneWayDirection referenceDir,
+    required RoadEdge targetEdge,
+  }) {
+    if (referenceDir == OneWayDirection.none) return OneWayDirection.none;
+    final refGeom = referenceEdge.geometryForDirection(
+      reversed: referenceDir == OneWayDirection.reverse,
+    );
+    final tgtGeom = targetEdge.geometry;
+    if (refGeom.length < 2 || tgtGeom.length < 2) return referenceDir;
+    final refBearing = bearingDegrees(refGeom.first, refGeom.last);
+    final tgtBearing = bearingDegrees(tgtGeom.first, tgtGeom.last);
+    final diff = (((tgtBearing - refBearing + 540.0) % 360.0) - 180.0).abs();
+    return diff <= 90.0 ? OneWayDirection.forward : OneWayDirection.reverse;
+  }
+
+  bool _isRawSerangOsmNode(String nodeId) {
+    if (nodeId.startsWith('n_java_') ||
+        nodeId.startsWith('n_osrm_') ||
+        nodeId.startsWith('n_dyn_') ||
+        nodeId.startsWith('n_pick_') ||
+        nodeId.startsWith('n_tap_')) {
+      return false;
+    }
+    return _map.edgesFrom(nodeId).any((e) => e.id.startsWith('e_osm_'));
+  }
+
+  bool _isNodeConnectedToSerangOsm(String nodeId) {
+    if (_isRawSerangOsmNode(nodeId)) return true;
+    for (final e in _map.edgesFrom(nodeId)) {
+      if (e.id.startsWith('e_dyn_conn_') && e.isOsrmSnapped) {
+        final other = _map.otherNodeId(e, nodeId);
+        if (_isRawSerangOsmNode(other)) return true;
+      }
+    }
+    return false;
+  }
+
   void _cycleEdgeTraffic(RoadEdge edge) {
     if (_phase == RidePhase.riding) return;
 
@@ -1953,16 +2111,46 @@ class NavigationController extends ChangeNotifier {
       RoadTraffic.blocked => RoadTraffic.lancar,
     };
 
-    _map = _map.withUpdatedEdge(edge.copyWith(traffic: nextTraffic));
+    final prevEdgePath = _activeResult?.edgePath.join('|') ?? '';
+    final updatedEdge = edge.copyWith(traffic: nextTraffic);
+    final trafficText = updatedEdge.trafficLabel;
+    final updates = <String, RoadEdge>{
+      edge.id: updatedEdge,
+    };
+    for (final overlap in _findCoLocatedRoadEdges(edge)) {
+      updates[overlap.id] = overlap.copyWith(traffic: nextTraffic);
+    }
+
+    _map = _map.withUpdatedEdges(updates);
     _waypoints = _recomputeWaypointBadges(_waypoints, _map);
     _cachedDynamicGraph = null;
     _cachedGraphKey = null;
+
     if (_selectedWaypoint != null) {
       if (_phase == RidePhase.arrived && _activeResult != null) {
         _riderOriginNodeId = _activeResult!.originNodeId;
       }
-      _runSearchTo(_selectedWaypoint!);
+      _runSearchTo(_selectedWaypoint!, preserveObstacleEdits: true);
+      final nextRes = _activeResult;
+      final rerouted =
+          nextRes != null &&
+          nextRes.found &&
+          nextRes.edgePath.join('|') != prevEdgePath;
+      final avoidsBlocked =
+          nextRes != null &&
+          nextRes.found &&
+          nextTraffic != RoadTraffic.lancar &&
+          !nextRes.edgePath.contains(edge.id);
+      _lastObstacleEditNotice = nextRes != null && !nextRes.found
+          ? '${edge.roadName} → $trafficText · Tidak ada jalur alternatif'
+          : rerouted
+          ? '${edge.roadName} → $trafficText · Rute dialihkan'
+          : avoidsBlocked
+          ? '${edge.roadName} → $trafficText · Rute menghindari ruas ini'
+          : '${edge.roadName} → $trafficText';
+      notifyListeners();
     } else {
+      _lastObstacleEditNotice = '${edge.roadName} → $trafficText';
       notifyListeners();
     }
   }
@@ -1970,36 +2158,98 @@ class NavigationController extends ChangeNotifier {
   void _cycleEdgeOneWay(RoadEdge edge) {
     if (_phase == RidePhase.riding) return;
 
-    final OneWayDirection nextOneWay;
-    if (edge.defaultOneWay == OneWayDirection.reverse) {
-      nextOneWay = switch (edge.oneWay) {
-        OneWayDirection.none => OneWayDirection.reverse,
-        OneWayDirection.reverse => OneWayDirection.forward,
-        OneWayDirection.forward => OneWayDirection.none,
-      };
-    } else {
-      nextOneWay = switch (edge.oneWay) {
-        OneWayDirection.none => OneWayDirection.forward,
-        OneWayDirection.forward => OneWayDirection.reverse,
-        OneWayDirection.reverse => OneWayDirection.none,
-      };
+    // Jika ruas sedang dilalui rute aktif & masih 2 arah, ketukan pertama langsung
+    // menerapkan 1 arah BERLAWANAN arus rute agar A* segera mengalihkan rute ke jalur lain!
+    OneWayDirection? opposingActiveDir;
+    final res = _activeResult;
+    if (res != null && res.found && res.edgePath.isNotEmpty) {
+      final idx = res.edgePath.indexOf(edge.id);
+      if (idx >= 0 && idx < res.nodePath.length - 1) {
+        final traversedFrom = res.nodePath[idx];
+        opposingActiveDir = edge.fromNodeId == traversedFrom
+            ? OneWayDirection.reverse
+            : OneWayDirection.forward;
+      }
     }
 
-    _map = _map.withUpdatedEdge(edge.copyWith(oneWay: nextOneWay));
+    final OneWayDirection nextOneWay;
+    if (edge.oneWay == OneWayDirection.none) {
+      final firstDir =
+          opposingActiveDir ??
+          (edge.defaultOneWay == OneWayDirection.reverse
+              ? OneWayDirection.reverse
+              : OneWayDirection.forward);
+      _oneWayCycleFirstDir[edge.id] = firstDir;
+      nextOneWay = firstDir;
+    } else {
+      final firstDir =
+          _oneWayCycleFirstDir[edge.id] ??
+          (edge.defaultOneWay == OneWayDirection.reverse
+              ? OneWayDirection.reverse
+              : OneWayDirection.forward);
+      final secondDir = firstDir == OneWayDirection.forward
+          ? OneWayDirection.reverse
+          : OneWayDirection.forward;
+      if (edge.oneWay == firstDir) {
+        nextOneWay = secondDir;
+      } else {
+        _oneWayCycleFirstDir.remove(edge.id);
+        nextOneWay = OneWayDirection.none;
+      }
+    }
+
+    final prevEdgePath = _activeResult?.edgePath.join('|') ?? '';
+    final updates = <String, RoadEdge>{
+      edge.id: edge.copyWith(oneWay: nextOneWay),
+    };
+    for (final overlap in _findCoLocatedRoadEdges(edge)) {
+      updates[overlap.id] = overlap.copyWith(
+        oneWay: _alignOneWayDirection(
+          referenceEdge: edge,
+          referenceDir: nextOneWay,
+          targetEdge: overlap,
+        ),
+      );
+    }
+
+    _map = _map.withUpdatedEdges(updates);
     _isOneWayMode = _map.activeOneWayCount > 0;
     _cachedDynamicGraph = null;
     _cachedGraphKey = null;
+
+    final dirText = nextOneWay == OneWayDirection.none
+        ? '2 Arah'
+        : (opposingActiveDir != null && nextOneWay == opposingActiveDir
+              ? '1 Arah (Lawan)'
+              : '1 Arah');
+
     if (_selectedWaypoint != null) {
       if (_phase == RidePhase.arrived && _activeResult != null) {
         _riderOriginNodeId = _activeResult!.originNodeId;
       }
-      _runSearchTo(_selectedWaypoint!);
+      _runSearchTo(_selectedWaypoint!, preserveObstacleEdits: true);
+      final nextRes = _activeResult;
+      final rerouted =
+          nextRes != null &&
+          nextRes.found &&
+          nextRes.edgePath.join('|') != prevEdgePath;
+      _lastObstacleEditNotice = nextRes != null && !nextRes.found
+          ? '${edge.roadName} → $dirText · Tidak ada jalur alternatif'
+          : rerouted
+          ? '${edge.roadName} → $dirText · Rute dialihkan'
+          : '${edge.roadName} → $dirText';
+      notifyListeners();
     } else {
+      _lastObstacleEditNotice = '${edge.roadName} → $dirText';
       notifyListeners();
     }
   }
 
-  void _runSearchTo(Waypoint target, {bool focusCamera = false}) {
+  void _runSearchTo(
+    Waypoint target, {
+    bool focusCamera = false,
+    bool preserveObstacleEdits = false,
+  }) {
     // Jika pengendara sudah tiba dan menetap di Goal State yang sama, pertahankan
     // bekas rute perjalanannya agar tidak reset ke 0 km saat dibuka ulang.
     if (target.nodeId == _riderOriginNodeId &&
@@ -2070,8 +2320,21 @@ class NavigationController extends ChangeNotifier {
         target.nodeId.startsWith('n_dyn_') ||
         target.nodeId.startsWith('n_pick_') ||
         target.nodeId.startsWith('n_tap_');
+    final bool insideSerangOsm =
+        haversineDistanceKm(originPos, target.position) < 18.0 &&
+        _isNodeConnectedToSerangOsm(_riderOriginNodeId) &&
+        _isNodeConnectedToSerangOsm(target.nodeId);
+    final bool hasEditedDynamicForPair = _map.edges.any(
+      (e) =>
+          e.id.startsWith(
+            'e_osrm_dyn_${_riderOriginNodeId}_${target.nodeId}_',
+          ) &&
+          (e.traffic != RoadTraffic.lancar || e.oneWay != OneWayDirection.none),
+    );
     final needsTikusRefresh =
         _isJalanTikusMode &&
+        !preserveObstacleEdits &&
+        !hasEditedDynamicForPair &&
         haversineDistanceKm(originPos, target.position) <= 65.0 &&
         !_map.edges.any(
           (e) =>
@@ -2083,8 +2346,10 @@ class NavigationController extends ChangeNotifier {
         );
     final needsDynamicOsrm =
         _osrmService.enabled &&
+        !preserveObstacleEdits &&
+        !hasEditedDynamicForPair &&
         (usesApproxEdge ||
-            involvesDynamic ||
+            (involvesDynamic && !insideSerangOsm) ||
             needsTikusRefresh ||
             destOffRoad.isOffRoad ||
             originOffRoad.isOffRoad);
