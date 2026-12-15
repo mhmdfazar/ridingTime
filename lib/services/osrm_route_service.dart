@@ -21,6 +21,7 @@ class DynamicOsrmPath {
     this.usesTollRoad = false,
     this.isPrimaryArterial = false,
     this.stepRoadNames = const [],
+    this.corridorLabel,
   });
 
   final List<LatLng> points;
@@ -35,6 +36,7 @@ class DynamicOsrmPath {
   final bool usesTollRoad;
   final bool isPrimaryArterial;
   final List<String> stepRoadNames;
+  final String? corridorLabel;
 }
 
 /// Hasil lengkap permintaan rute dinamis OSRM beserta jarak snap ke jalan terdekat
@@ -263,39 +265,66 @@ class OsrmRouteService {
       }
     }
 
-    // 1. PRIORITAS UTAMA: Valhalla native `motorcycle` (bebas tol, utamakan arteri utama/Pantura/Jl. Raya Nasional)
-    // Adaptasikan jumlah `alternates` terhadap jarak lurus agar rute lintas Pulau Jawa (> 300 km)
-    // seperti Serang -> Semarang / Yogyakarta / Surabaya / Malang / Banyuwangi selalu sukses.
-    final int requestedAlts = straightKm <= 260.0
-        ? 2
-        : (straightKm <= 460.0 ? 1 : 0);
-    var valhallaMain = await _fetchValhallaMotorcycle(
-      from: from,
-      to: to,
-      useHighways: 1.0,
-      useTrails: 0.0,
-      shortest: false,
-      alternates: requestedAlts,
-      isJalanTikus: false,
-      timeout: effectiveTimeout,
-    );
-    // Jika server Valhalla menolak `alternates` pada rute jarak jauh, ulangi segera tanpa `alternates`.
-    if (valhallaMain.paths.isEmpty && !valhallaMain.noRoute && requestedAlts > 0) {
-      valhallaMain = await _fetchValhallaMotorcycle(
+    // 1. PRIORITAS UTAMA: Multi-koridor arteri nasional non-tol di seluruh Pulau Jawa
+    // (simetris pergi-pulang: Pantura, Jalur Tengah Solo-Madiun, Jalur Selatan Bandung-Tasik,
+    // Bogor-Puncak-Cianjur, & Purwakarta-Karawang) berjalan paralel via Valhalla `motorcycle`.
+    final corridorPlans = buildJavaCorridorPlans(from, to);
+
+    if (corridorPlans.isNotEmpty) {
+      final planBatches = await Future.wait<_ParsedOsrmBatch>([
+        for (final plan in corridorPlans)
+          _fetchValhallaMotorcycle(
+            from: from,
+            to: to,
+            viaPoints: plan.viaPoints,
+            corridorLabel: plan.label,
+            useHighways: 0.95,
+            useTrails: 0.0,
+            shortest: false,
+            alternates: 0,
+            isJalanTikus: false,
+            timeout: effectiveTimeout,
+          ),
+      ]);
+      for (final batch in planBatches) {
+        absorbParsed(batch);
+      }
+    }
+
+    // Jika rute jarak dekat/menengah (tanpa plan koridor makro) atau koridor makro kurang dari 2,
+    // jalankan permintaan langsung Valhalla `motorcycle` dengan alternates.
+    if (out.where((p) => !p.usesTollRoad && !p.isJalanTikus).length < 2) {
+      final int requestedAlts = straightKm <= 260.0
+          ? 2
+          : (straightKm <= 460.0 ? 1 : 0);
+      var valhallaMain = await _fetchValhallaMotorcycle(
         from: from,
         to: to,
-        useHighways: 1.0,
+        useHighways: 0.95,
         useTrails: 0.0,
         shortest: false,
-        alternates: 0,
+        alternates: requestedAlts,
         isJalanTikus: false,
         timeout: effectiveTimeout,
       );
+      if (valhallaMain.paths.isEmpty &&
+          !valhallaMain.noRoute &&
+          requestedAlts > 0) {
+        valhallaMain = await _fetchValhallaMotorcycle(
+          from: from,
+          to: to,
+          useHighways: 0.95,
+          useTrails: 0.0,
+          shortest: false,
+          alternates: 0,
+          isJalanTikus: false,
+          timeout: effectiveTimeout,
+        );
+      }
+      absorbParsed(valhallaMain);
     }
-    absorbParsed(valhallaMain);
 
     // 2. FALLBACK ARTERI NON-TOL: OSRM `routed-car` dengan `exclude=motorway`
-    // (tetap memakai jalan nasional/arteri, TIDAK pernah turun ke jalan desa ala sepeda!)
     final hasCleanNonTollMain = out.any(
       (p) => !p.usesTollRoad && !p.isJalanTikus,
     );
@@ -357,10 +386,11 @@ class OsrmRouteService {
     }
 
     // 4. JALAN TIKUS KHUSUS MOTOR: HANYA dijalankan jika pengguna mengaktifkan sakelar Jalan Tikus!
-    if (includeJalanTikus && straightKm <= 65.0) {
+    if (includeJalanTikus && straightKm <= 80.0) {
       final tikusValhalla = await _fetchValhallaMotorcycle(
         from: from,
         to: to,
+        corridorLabel: 'Jalur Motor / Jalan Tikus',
         useHighways: 0.15,
         useTrails: 0.45,
         shortest: true,
@@ -393,37 +423,36 @@ class OsrmRouteService {
       }
     }
 
-    // Prioritaskan rute non-tol dan urutkan secara deterministik seperti Google Maps:
-    // 1) Jalur arteri utama tercepat non-tol (#0)
-    // 2) Rute alternatif arteri / Jalan Tikus pembanding (#1..#2)
+    // Urutkan koridor secara SIMETRIS (pergi & pulang konsisten!) berdasarkan skor seimbang
+    // jarak nyata + waktu tempuh arteri — sehingga rute terpendek & paling masuk akal selalu #0.
     final nonToll = out.where((p) => !p.usesTollRoad).toList();
     final selectedPaths = List<DynamicOsrmPath>.from(
       nonToll.isNotEmpty ? nonToll : out,
     );
+
+    double balancedScore(DynamicOsrmPath p) {
+      final durMin = p.durationSeconds > 0
+          ? p.durationSeconds / 60.0
+          : (p.distanceKm / 48.0 * 60.0);
+      return p.distanceKm * 0.72 + (durMin * 0.68) * 0.28;
+    }
+
     selectedPaths.sort((a, b) {
       if (a.isJalanTikus != b.isJalanTikus) {
         return a.isJalanTikus ? 1 : -1;
       }
-      if (a.isPrimaryArterial != b.isPrimaryArterial) {
-        return a.isPrimaryArterial ? -1 : 1;
-      }
-      final aDur = a.durationSeconds > 0
-          ? a.durationSeconds
-          : (a.distanceKm / 42.0 * 3600.0);
-      final bDur = b.durationSeconds > 0
-          ? b.durationSeconds
-          : (b.distanceKm / 42.0 * 3600.0);
-      return aDur.compareTo(bDur);
+      return balancedScore(a).compareTo(balancedScore(b));
     });
 
-    // Deduplikasi berdasarkan panjang jarak & nama ruas hampir identik
+    // Deduplikasi koridor yang benar-benar mirip (selisih jarak < 2% dan nama sama)
     final uniquePaths = <DynamicOsrmPath>[];
     for (final p in selectedPaths) {
       final duplicate = uniquePaths.any(
         (u) =>
             u.isJalanTikus == p.isJalanTikus &&
-            (u.distanceKm - p.distanceKm).abs() < 0.12 &&
-            u.roadName == p.roadName,
+            (u.distanceKm - p.distanceKm).abs() <
+                (p.distanceKm * 0.015).clamp(0.15, 4.0) &&
+            (u.corridorLabel == p.corridorLabel || u.roadName == p.roadName),
       );
       if (!duplicate) {
         uniquePaths.add(p);
@@ -447,11 +476,225 @@ class OsrmRouteService {
     return result;
   }
 
+  /// Menyusun 2–3 koridor arteri nasional non-tol yang nyata & simetris (berlaku dua arah
+  /// pergi maupun pulang) untuk rute lintas kota/provinsi Pulau Jawa.
+  static List<JavaCorridorPlan> buildJavaCorridorPlans(LatLng from, LatLng to) {
+    final straightKm = haversineDistanceKm(from, to);
+    if (straightKm < 28.0) return const [];
+
+    final bool eastbound = to.longitude >= from.longitude;
+    final LatLng west = eastbound ? from : to;
+    final LatLng east = eastbound ? to : from;
+
+    List<LatLng> orient(List<LatLng> westToEast) {
+      final filtered = westToEast.where((via) {
+        return haversineDistanceKm(from, via) > 12.0 &&
+            haversineDistanceKm(to, via) > 12.0;
+      }).toList();
+      return eastbound ? filtered : filtered.reversed.toList();
+    }
+
+    const cikande = LatLng(-6.2045, 106.3640);
+    const tangerang = LatLng(-6.1783, 106.6319);
+    const bogor = LatLng(-6.5971, 106.8060);
+    const cianjur = LatLng(-6.8168, 107.1425);
+    const karawang = LatLng(-6.3020, 107.3020);
+    const purwakarta = LatLng(-6.5569, 107.4433);
+    const bandung = LatLng(-6.9025, 107.6188);
+    const tasikmalaya = LatLng(-7.3274, 108.2207);
+    const cirebon = LatLng(-6.7063, 108.5570);
+    const purwokerto = LatLng(-7.4245, 109.2396);
+    const semarang = LatLng(-6.9904, 110.4229);
+    const yogya = LatLng(-7.7928, 110.3658);
+    const solo = LatLng(-7.5695, 110.8282);
+    const tuban = LatLng(-6.8976, 112.0649);
+    const madiun = LatLng(-7.6298, 111.5239);
+
+    final bool westIsBanten = west.longitude <= 106.48;
+    final bool westIsJabodetabek =
+        west.longitude > 106.48 && west.longitude <= 107.22;
+    final bool eastIsJabodetabek =
+        east.longitude > 106.48 && east.longitude <= 107.25 && east.latitude >= -6.72;
+    final bool eastIsBandung =
+        east.longitude > 107.22 && east.longitude <= 108.35 && east.latitude <= -6.68;
+    final bool eastIsPanturaMid =
+        east.longitude > 108.25 && east.longitude <= 111.15 && east.latitude >= -7.25;
+    final bool eastIsJogjaSouth =
+        east.longitude > 108.85 && east.longitude <= 111.35 && east.latitude < -7.25;
+    final bool eastIsJatim = east.longitude > 111.35;
+
+    final plans = <JavaCorridorPlan>[];
+
+    // 1. Banten <-> Tangerang / Jakarta (kunci di Jl. Raya Serang-Jakarta, tidak turun ke Pandeglang!)
+    if (westIsBanten && eastIsJabodetabek) {
+      plans.add(
+        JavaCorridorPlan(
+          label: 'Jalur Utama Jl. Raya Serang–Jakarta',
+          viaPoints: orient([cikande]),
+        ),
+      );
+      plans.add(
+        JavaCorridorPlan(
+          label: 'Jalur Alternatif Tigaraksa–Parung',
+          viaPoints: orient([const LatLng(-6.2620, 106.4840)]),
+        ),
+      );
+      return plans;
+    }
+
+    // 2. Banten / Jabodetabek <-> Bandung / Priangan (SIMETRIS pergi & pulang!)
+    if ((westIsBanten || westIsJabodetabek) && eastIsBandung) {
+      plans.add(
+        JavaCorridorPlan(
+          label: 'Jalur Utama Bogor – Puncak – Cianjur',
+          viaPoints: orient([
+            if (westIsBanten) tangerang,
+            bogor,
+            cianjur,
+          ]),
+        ),
+      );
+      plans.add(
+        JavaCorridorPlan(
+          label: 'Jalur Alternatif Utara (Karawang – Purwakarta)',
+          viaPoints: orient([
+            if (westIsBanten) tangerang,
+            karawang,
+            purwakarta,
+          ]),
+        ),
+      );
+      return plans;
+    }
+
+    // 3. Banten / Jabodetabek <-> Yogyakarta / Solo / Jateng Selatan
+    if ((westIsBanten || westIsJabodetabek) && eastIsJogjaSouth) {
+      plans.add(
+        JavaCorridorPlan(
+          label: 'Jalur Pantura – Cirebon – Purwokerto',
+          viaPoints: orient([
+            if (westIsBanten) tangerang,
+            karawang,
+            cirebon,
+            purwokerto,
+          ]),
+        ),
+      );
+      plans.add(
+        JavaCorridorPlan(
+          label: 'Jalur Selatan (Bandung – Tasikmalaya – Kebumen)',
+          viaPoints: orient([
+            if (westIsBanten) tangerang,
+            bogor,
+            bandung,
+            tasikmalaya,
+          ]),
+        ),
+      );
+      plans.add(
+        JavaCorridorPlan(
+          label: 'Jalur Utara (Pantura – Semarang – Magelang)',
+          viaPoints: orient([
+            if (westIsBanten) tangerang,
+            cirebon,
+            semarang,
+          ]),
+        ),
+      );
+      return plans;
+    }
+
+    // 4. Banten / Jabodetabek / Jabar <-> Surabaya / Malang / Jawa Timur
+    if (west.longitude <= 108.60 && eastIsJatim) {
+      plans.add(
+        JavaCorridorPlan(
+          label: 'Jalur Utama Pantura (Cirebon – Semarang – Tuban)',
+          viaPoints: orient([
+            if (westIsBanten) tangerang,
+            cirebon,
+            semarang,
+            tuban,
+          ]),
+        ),
+      );
+      plans.add(
+        JavaCorridorPlan(
+          label: 'Jalur Tengah (Semarang – Solo – Madiun – Mojokerto)',
+          viaPoints: orient([
+            if (westIsBanten) tangerang,
+            cirebon,
+            semarang,
+            solo,
+            madiun,
+          ]),
+        ),
+      );
+      plans.add(
+        JavaCorridorPlan(
+          label: 'Jalur Selatan (Bandung – Yogyakarta – Madiun)',
+          viaPoints: orient([
+            if (westIsBanten) tangerang,
+            bandung,
+            yogya,
+            madiun,
+          ]),
+        ),
+      );
+      return plans;
+    }
+
+    // 5. Banten / Jabodetabek <-> Cirebon / Tegal / Semarang
+    if ((westIsBanten || westIsJabodetabek) && eastIsPanturaMid) {
+      plans.add(
+        JavaCorridorPlan(
+          label: 'Jalur Utama Pantura (Karawang – Cirebon)',
+          viaPoints: orient([
+            if (westIsBanten) tangerang,
+            karawang,
+            cirebon,
+          ]),
+        ),
+      );
+      plans.add(
+        JavaCorridorPlan(
+          label: 'Jalur Tengah (Bandung – Sumedang – Cirebon)',
+          viaPoints: orient([
+            if (westIsBanten) tangerang,
+            bandung,
+            cirebon,
+          ]),
+        ),
+      );
+      return plans;
+    }
+
+    // 6. Jateng / DIY <-> Jawa Timur (Semarang/Jogja <-> Surabaya/Malang)
+    if (west.longitude > 108.60 && west.longitude <= 111.35 && eastIsJatim) {
+      plans.add(
+        JavaCorridorPlan(
+          label: 'Jalur Pantura Utara (Kudus – Rembang – Tuban)',
+          viaPoints: orient([const LatLng(-6.8048, 110.8405), tuban]),
+        ),
+      );
+      plans.add(
+        JavaCorridorPlan(
+          label: 'Jalur Tengah (Solo – Ngawi – Madiun)',
+          viaPoints: orient([solo, madiun]),
+        ),
+      );
+      return plans;
+    }
+
+    return plans;
+  }
+
   /// Memanggil mesin routing native **Valhalla `motorcycle`** (`valhalla1.openstreetmap.de`)
   /// melalui GET `?json=...` (bebas CORS preflight di Flutter Web, 100% gratis tanpa API Key).
   Future<_ParsedOsrmBatch> _fetchValhallaMotorcycle({
     required LatLng from,
     required LatLng to,
+    List<LatLng> viaPoints = const [],
+    String? corridorLabel,
     required double useHighways,
     required double useTrails,
     required bool shortest,
@@ -470,6 +713,12 @@ class OsrmRouteService {
             'lon': double.parse(from.longitude.toStringAsFixed(6)),
             'type': 'break',
           },
+          for (final via in viaPoints)
+            {
+              'lat': double.parse(via.latitude.toStringAsFixed(6)),
+              'lon': double.parse(via.longitude.toStringAsFixed(6)),
+              'type': 'through',
+            },
           {
             'lat': double.parse(to.latitude.toStringAsFixed(6)),
             'lon': double.parse(to.longitude.toStringAsFixed(6)),
@@ -533,25 +782,54 @@ class OsrmRouteService {
         final trip = rawTrips[idx];
         final legs = trip['legs'];
         if (legs is! List || legs.isEmpty) continue;
-        final firstLeg = legs.first;
-        if (firstLeg is! Map<String, dynamic>) continue;
-        final shape = (firstLeg['shape'] ?? '').toString();
-        if (shape.isEmpty) continue;
-
-        final decodedPts = decodePolyline6(shape);
-        if (decodedPts.length < 2) continue;
 
         final pts = <LatLng>[];
         bool valid = true;
-        for (final pt in decodedPts) {
-          if (!SerangGeoBounds.isValidJavaCoord(pt)) {
-            valid = false;
-            break;
+        final summary = trip['summary'] is Map<String, dynamic>
+            ? trip['summary'] as Map<String, dynamic>
+            : const <String, dynamic>{};
+        bool usesToll = summary['has_toll'] == true;
+        final durationSec = (summary['time'] as num?)?.toDouble() ?? 0.0;
+        final stepNames = <String>[];
+
+        for (final rawLeg in legs) {
+          if (rawLeg is! Map<String, dynamic>) continue;
+          final shape = (rawLeg['shape'] ?? '').toString();
+          if (shape.isEmpty) continue;
+          final decodedPts = decodePolyline6(shape);
+          for (final pt in decodedPts) {
+            if (!SerangGeoBounds.isValidJavaCoord(pt)) {
+              valid = false;
+              break;
+            }
+            if (pts.isEmpty ||
+                (pts.last.latitude - pt.latitude).abs() > 1e-6 ||
+                (pts.last.longitude - pt.longitude).abs() > 1e-6) {
+              pts.add(pt);
+            }
           }
-          if (pts.isEmpty ||
-              (pts.last.latitude - pt.latitude).abs() > 1e-6 ||
-              (pts.last.longitude - pt.longitude).abs() > 1e-6) {
-            pts.add(pt);
+          if (!valid) break;
+
+          final maneuvers = rawLeg['maneuvers'];
+          if (maneuvers is List) {
+            for (final m in maneuvers) {
+              if (m is! Map<String, dynamic>) continue;
+              if (m['toll'] == true) {
+                usesToll = true;
+              }
+              final sNames = m['street_names'];
+              if (sNames is List) {
+                for (final rawName in sNames) {
+                  final clean = rawName.toString().trim();
+                  if (clean.isEmpty) continue;
+                  if (_isTollRoadName(clean.toLowerCase())) {
+                    usesToll = true;
+                  } else if (!stepNames.contains(clean)) {
+                    stepNames.add(clean);
+                  }
+                }
+              }
+            }
           }
         }
         if (!valid || pts.length < 2) continue;
@@ -565,35 +843,6 @@ class OsrmRouteService {
           pts.add(to);
         }
         if (!SerangGeoBounds.isValidJavaPolyline(pts)) continue;
-
-        final summary = trip['summary'] is Map<String, dynamic>
-            ? trip['summary'] as Map<String, dynamic>
-            : const <String, dynamic>{};
-        bool usesToll = summary['has_toll'] == true;
-        final durationSec = (summary['time'] as num?)?.toDouble() ?? 0.0;
-
-        final stepNames = <String>[];
-        final maneuvers = firstLeg['maneuvers'];
-        if (maneuvers is List) {
-          for (final m in maneuvers) {
-            if (m is! Map<String, dynamic>) continue;
-            if (m['toll'] == true) {
-              usesToll = true;
-            }
-            final sNames = m['street_names'];
-            if (sNames is List) {
-              for (final rawName in sNames) {
-                final clean = rawName.toString().trim();
-                if (clean.isEmpty) continue;
-                if (_isTollRoadName(clean.toLowerCase())) {
-                  usesToll = true;
-                } else if (!stepNames.contains(clean)) {
-                  stepNames.add(clean);
-                }
-              }
-            }
-          }
-        }
 
         final primaryRoad = stepNames.isNotEmpty
             ? stepNames.take(2).join(' · ')
@@ -617,6 +866,7 @@ class OsrmRouteService {
             usesTollRoad: usesToll,
             isPrimaryArterial: !isJalanTikus && idx == 0,
             stepRoadNames: List<String>.unmodifiable(stepNames.take(12)),
+            corridorLabel: corridorLabel,
           ),
         );
       }
@@ -1348,6 +1598,16 @@ class OsrmRouteService {
     }
     return false;
   }
+}
+
+class JavaCorridorPlan {
+  const JavaCorridorPlan({
+    required this.label,
+    required this.viaPoints,
+  });
+
+  final String label;
+  final List<LatLng> viaPoints;
 }
 
 class _ParsedOsrmBatch {

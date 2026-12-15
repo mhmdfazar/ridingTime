@@ -676,6 +676,29 @@ void main() {
       expect(vPts.first.latitude.isFinite, isTrue);
       expect(vPts.first.longitude.isFinite, isTrue);
 
+      // Uji rencana multi-koridor arteri Pulau Jawa: Yogyakarta, Surabaya, & simetri Bandung <-> Serang.
+      const serangPos = LatLng(-6.1174, 106.1537);
+      const jogjaPos = LatLng(-7.7928, 110.3658);
+      const surabayaPos = LatLng(-7.2458, 112.7378);
+      const telkomBandungPos = LatLng(-6.9733, 107.6303);
+
+      final jogjaPlans = OsrmRouteService.buildJavaCorridorPlans(serangPos, jogjaPos);
+      expect(jogjaPlans.length, 3);
+      expect(jogjaPlans.any((p) => p.label.contains('Bandung')), isTrue);
+      expect(jogjaPlans.any((p) => p.label.contains('Pantura')), isTrue);
+
+      final sbyPlans = OsrmRouteService.buildJavaCorridorPlans(serangPos, surabayaPos);
+      expect(sbyPlans.length, 3);
+      expect(sbyPlans.any((p) => p.label.contains('Pantura')), isTrue);
+      expect(sbyPlans.any((p) => p.label.contains('Solo')), isTrue);
+
+      final goBandung = OsrmRouteService.buildJavaCorridorPlans(serangPos, telkomBandungPos);
+      final backSerang = OsrmRouteService.buildJavaCorridorPlans(telkomBandungPos, serangPos);
+      expect(goBandung.length, 2);
+      expect(backSerang.length, 2);
+      expect(goBandung.first.label, backSerang.first.label);
+      expect(backSerang.first.viaPoints.reversed.toList(), goBandung.first.viaPoints);
+
       // Uji deteksi area tanpa jalan (Laut Jawa, Selat Sunda, Gunung Merapi, Pulau Tunda)
       // dan pastikan kota daratan pesisir tidak terkena false-positive.
       expect(

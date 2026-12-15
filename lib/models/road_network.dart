@@ -283,6 +283,7 @@ class RoadEdge {
     this.defaultOneWay = OneWayDirection.none,
     bool? isMotorcycleShortcut,
     this.arterialCostFactor = 1.0,
+    this.corridorLabel,
   }) : geometry = List<LatLng>.unmodifiable(geometry),
        distanceKm = distanceKm ?? RoadNetworkMap.computePolylineKm(geometry),
        isMotorcycleShortcut =
@@ -320,6 +321,10 @@ class RoadEdge {
   /// Faktor bobot prioritas jalan arteri utama (`1.0` untuk jalan raya utama/nasional
   /// tercepat; `> 1.0` untuk koridor alternatif lebih lambat).
   final double arterialCostFactor;
+
+  /// Label koridor makro (mis. "Jalur Pantura", "Jalur Tengah Solo–Madiun",
+  /// "Jalur Selatan Bandung–Tasikmalaya", "Jalur Puncak–Bogor") untuk pembeda perbandingan rute.
+  final String? corridorLabel;
 
   bool get isTraversable => traffic != RoadTraffic.blocked;
 
@@ -448,6 +453,7 @@ class RoadEdge {
     List<LatLng>? geometry,
     bool? isOsrmSnapped,
     double? arterialCostFactor,
+    String? corridorLabel,
   }) {
     final nextGeom = geometry ?? this.geometry;
     return RoadEdge(
@@ -466,6 +472,7 @@ class RoadEdge {
       defaultOneWay: defaultOneWay ?? this.defaultOneWay,
       isMotorcycleShortcut: isMotorcycleShortcut ?? this.isMotorcycleShortcut,
       arterialCostFactor: arterialCostFactor ?? this.arterialCostFactor,
+      corridorLabel: corridorLabel ?? this.corridorLabel,
     );
   }
 }

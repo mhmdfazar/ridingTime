@@ -63,13 +63,18 @@ class AStarPathfinder {
       usesOneWay: primaryUsesOneWay,
       isAlternative: false,
     );
+    final primaryCorridor = _extractCorridorLabel(map, primary.edgePath);
+    final primaryKeyRoad = _extractKeyRoadName(map, primary.edgePath);
 
     final candidates = <RouteAlternativeCandidate>[
       RouteAlternativeCandidate(
         id: 'cand_primary',
-        title: primaryUsesTikus
-            ? 'Rute Optimal A* (Jalur Motor / Jalan Tikus)'
-            : 'Rute Optimal A* (Terpilih)',
+        title: primaryCorridor ??
+            (primaryUsesTikus
+                ? 'Jalur Motor / Jalan Tikus'
+                : (primaryKeyRoad != null
+                      ? 'Jalur Utama via $primaryKeyRoad'
+                      : 'Rute Optimal A*')),
         routeTypeLabel: primaryTypeLabel,
         nodePath: primary.nodePath,
         edgePath: primary.edgePath,
@@ -81,8 +86,10 @@ class AStarPathfinder {
         usesOneWay: primaryUsesOneWay,
         isPrimaryOptimal: true,
         comparisonReason: primaryUsesTikus
-            ? 'Skor f(n) terendah (${primary.metrics.weightedCost.toStringAsFixed(2)} km) dengan memangkas jalur via Jalan Tikus khusus motor.'
-            : 'Skor f(n) terendah (${primary.metrics.weightedCost.toStringAsFixed(2)} km) di atas jaringan jalan utama optimal.',
+            ? 'Jalur pintas motor terpendek dengan skor f(n) terendah.'
+            : (primaryCorridor != null
+                  ? 'Koridor arteri paling langsung & efisien (skor f(n) terendah).'
+                  : 'Rute jalan utama paling efisien & searah tujuan.'),
       ),
     ];
 
@@ -94,7 +101,8 @@ class AStarPathfinder {
       void maybeAddCandidate(
         AStarResult alt, {
         required String id,
-        required String title,
+        required String fallbackTitle,
+        required int altOrder,
         String? customReason,
       }) {
         if (!alt.found || alt.edgePath.isEmpty) return;
@@ -107,31 +115,74 @@ class AStarPathfinder {
         final altUsesOneWay = alt.edgePath.any(
           (eId) => map.edgeById(eId)?.isOneWay ?? false,
         );
-        final diffKm = alt.metrics.totalDistanceKm - primary.metrics.totalDistanceKm;
-        final diffMin = alt.metrics.estimatedMinutes - primary.metrics.estimatedMinutes;
+        final altCorridor = _extractCorridorLabel(map, alt.edgePath);
+        final altKeyRoad = _extractKeyRoadName(
+          map,
+          alt.edgePath,
+          avoidName: primaryKeyRoad,
+        );
+
+        final String resolvedTitle =
+            altCorridor ??
+            (altUsesTikus
+                ? 'Rekomendasi Jalan Tikus (Khusus Motor)'
+                : (altKeyRoad != null
+                      ? 'Alternatif via $altKeyRoad'
+                      : fallbackTitle));
+
+        final diffKm =
+            alt.metrics.totalDistanceKm - primary.metrics.totalDistanceKm;
+        final diffMin =
+            alt.metrics.estimatedMinutes - primary.metrics.estimatedMinutes;
         final diffF = alt.metrics.weightedCost - primary.metrics.weightedCost;
 
         final String reason;
         if (customReason != null) {
           reason = customReason;
-        } else if (diffKm > 0.05) {
-          final minText = diffMin >= 0.5
-              ? ' (+${diffMin.round()} mnt)'
-              : '';
+        } else if (altUsesTikus && !primaryUsesTikus) {
+          reason = diffKm < -0.05
+              ? 'Lebih pendek ${diffKm.abs().toStringAsFixed(1)} km lewat gang pintas motor, cocok saat jalan utama macet.'
+              : 'Opsi gang/jalan kecil motor (+${diffKm.abs().toStringAsFixed(1)} km) untuk menghindari kepadatan arteri.';
+        } else if (altCorridor != null) {
+          final lower = altCorridor.toLowerCase();
+          final deltaText = diffKm >= 0.1
+              ? '+${diffKm.toStringAsFixed(1)} km (~+${math.max(1, diffMin.round())} mnt)'
+              : 'jarak hampir setara';
+          if (lower.contains('selatan') || lower.contains('bandung')) {
+            reason =
+                '$deltaText lebih jauh — lewat jalur selatan/pegunungan, cocok bila ingin melewati Bandung.';
+          } else if (lower.contains('tengah') ||
+              lower.contains('solo') ||
+              lower.contains('madiun')) {
+            reason =
+                '$deltaText lebih jauh — opsi poros tengah kota (Solo–Madiun) bila Pantura sedang padat.';
+          } else if (lower.contains('utara') ||
+              lower.contains('purwakarta') ||
+              lower.contains('pantura')) {
+            reason =
+                '$deltaText lebih jauh — kontur lebih landai & lurus sebagai cadangan jalur utama.';
+          } else {
+            reason =
+                '$deltaText lebih jauh dibanding rute terpilih, cocok sebagai jalur cadangan.';
+          }
+        } else if (diffKm > 0.08) {
+          final minPart = diffMin >= 1.0 ? ' (~+${diffMin.round()} mnt)' : '';
+          reason = altOrder == 1
+              ? 'Lebih jauh +${diffKm.toStringAsFixed(1)} km$minPart — opsi cadangan bila koridor utama padat.'
+              : 'Lebih memutar +${diffKm.toStringAsFixed(1)} km$minPart — melewati ruas berbeda dari rute utama.';
+        } else if (diffF > 0.08) {
           reason =
-              '+${diffKm.toStringAsFixed(2)} km$minText lebih jauh · skor f(n) lebih tinggi (+${diffF.toStringAsFixed(2)} km).';
-        } else if (diffF > 0.05) {
-          reason =
-              'Biaya berbobot f(n) lebih tinggi (+${diffF.toStringAsFixed(2)} km) karena kepadatan/bobot ruas.';
+              'Jarak hampir sama, namun bobot kepadatan lebih tinggi (+${diffF.toStringAsFixed(1)} km f(n)).';
         } else {
-          reason =
-              'Koridor alternatif yang lebih memutar dibandingkan rute optimal terpilih.';
+          reason = altOrder == 1
+              ? 'Koridor cadangan dengan jarak hampir setara untuk menghindari hambatan.'
+              : 'Variasi lintasan sekunder menuju tujuan yang sama.';
         }
 
         candidates.add(
           RouteAlternativeCandidate(
             id: id,
-            title: title,
+            title: resolvedTitle,
             routeTypeLabel: _routeTypeLabel(
               usesJalanTikus: altUsesTikus,
               usesOneWay: altUsesOneWay,
@@ -153,7 +204,7 @@ class AStarPathfinder {
       }
 
       // Alternatif 1: Jika Jalan Tikus aktif & dipakai rute optimal, bandingkan langsung
-      // dengan rute Jalan Utama saja (tanpa Jalan Tikus) agar penghematannya terlihat jelas.
+      // dengan rute Jalan Utama saja (tanpa Jalan Tikus).
       if (allowJalanTikus && primaryUsesTikus) {
         final mainRoadOnly = _runSinglePass(
           map: map,
@@ -167,21 +218,22 @@ class AStarPathfinder {
         maybeAddCandidate(
           mainRoadOnly,
           id: 'cand_main_only',
-          title: 'Rute Jalan Utama (Tanpa Jalan Tikus)',
+          fallbackTitle: 'Jalur Jalan Utama (Tanpa Jalan Tikus)',
+          altOrder: 1,
           customReason: savedKm > 0.05
-              ? '+${savedKm.toStringAsFixed(2)} km lebih jauh dibanding pintasan Jalan Tikus motor.'
-              : 'Menggunakan jalan raya umum sepenuhnya tanpa masuk gang permukiman.',
+              ? '+${savedKm.toStringAsFixed(1)} km lebih jauh, tetapi 100% di jalan raya besar & lebar.'
+              : 'Sepenuhnya di jalan raya utama tanpa masuk gang permukiman.',
         );
       }
 
-      // Alternatif 2: Koridor alternatif dengan penalti pada segmen tengah rute utama.
+      // Alternatif 2: Koridor alternatif berbeda dengan penalti pada rute utama.
       if (primary.edgePath.isNotEmpty) {
         final Set<String> penalizedEdges;
         if (primary.edgePath.length == 1) {
           penalizedEdges = {primary.edgePath.first};
         } else {
-          final midStart = (primary.edgePath.length * 0.20).floor();
-          final midEnd = (primary.edgePath.length * 0.85).ceil().clamp(
+          final midStart = (primary.edgePath.length * 0.15).floor();
+          final midEnd = (primary.edgePath.length * 0.88).ceil().clamp(
             midStart + 1,
             primary.edgePath.length,
           );
@@ -198,17 +250,16 @@ class AStarPathfinder {
         maybeAddCandidate(
           corridorAlt,
           id: 'cand_alt_corridor',
-          title: 'Rute Alternatif Koridor Lain',
+          fallbackTitle: 'Rute Alternatif Koridor Lain',
+          altOrder: 1,
         );
       }
 
-      // Alternatif 3 (opsional): Jika baru 1 alternatif dan Jalan Tikus tidak aktif,
-      // coba variasi penalti di awal/akhir koridor agar selalu ada pembanding bermakna.
-      if (candidates.length < 3 && primary.edgePath.length >= 3) {
+      // Alternatif 3: Cari koridor pembanding ke-2 (mempenalti rute utama + alternatif 1).
+      if (candidates.length < 3 && primary.edgePath.length >= 2) {
         final altPen = <String>{
-          primary.edgePath[primary.edgePath.length ~/ 2],
-          if (bestAlt != null && bestAlt!.edgePath.length >= 2)
-            bestAlt!.edgePath[bestAlt!.edgePath.length ~/ 2],
+          ...primary.edgePath,
+          if (bestAlt != null) ...bestAlt!.edgePath,
         };
         final secondAlt = _runSinglePass(
           map: map,
@@ -221,7 +272,35 @@ class AStarPathfinder {
         maybeAddCandidate(
           secondAlt,
           id: 'cand_alt_secondary',
-          title: 'Rute Alternatif Pembanding 2',
+          fallbackTitle: 'Rute Alternatif Cadangan',
+          altOrder: 2,
+        );
+      }
+    }
+
+    // Perbarui alasan rute terpilih agar merujuk langsung ke selisih penghematan terhadap alternatif 1.
+    if (candidates.length > 1) {
+      final firstAlt = candidates[1];
+      final savedKm = firstAlt.totalDistanceKm - primary.metrics.totalDistanceKm;
+      final savedMin = firstAlt.estimatedMinutes - primary.metrics.estimatedMinutes;
+      if (savedKm >= 0.1) {
+        final minNote = savedMin >= 1.0 ? ' (~${savedMin.round()} mnt)' : '';
+        candidates[0] = RouteAlternativeCandidate(
+          id: candidates[0].id,
+          title: candidates[0].title,
+          routeTypeLabel: candidates[0].routeTypeLabel,
+          nodePath: candidates[0].nodePath,
+          edgePath: candidates[0].edgePath,
+          polylinePoints: candidates[0].polylinePoints,
+          totalDistanceKm: candidates[0].totalDistanceKm,
+          estimatedMinutes: candidates[0].estimatedMinutes,
+          fScore: candidates[0].fScore,
+          usesJalanTikus: candidates[0].usesJalanTikus,
+          usesOneWay: candidates[0].usesOneWay,
+          isPrimaryOptimal: true,
+          comparisonReason: primaryUsesTikus
+              ? 'Terpendek via Jalan Tikus — hemat ${savedKm.toStringAsFixed(1)} km$minNote dari jalan utama.'
+              : 'Terpendek & paling langsung — hemat ${savedKm.toStringAsFixed(1)} km$minNote dibanding alternatif.',
         );
       }
     }
@@ -251,8 +330,52 @@ class AStarPathfinder {
     required bool usesOneWay,
     required bool isAlternative,
   }) {
-    if (usesJalanTikus) return 'Jalur Motor / Jalan Tikus';
-    return isAlternative ? 'Koridor Alternatif' : 'Jalan Utama';
+    if (usesJalanTikus) return 'Jalan Tikus Motor';
+    return isAlternative ? 'Alternatif' : 'Jalan Utama';
+  }
+
+  static String? _extractCorridorLabel(
+    RoadNetworkMap map,
+    List<String> edgeIds,
+  ) {
+    for (final id in edgeIds) {
+      final lbl = map.edgeById(id)?.corridorLabel?.trim();
+      if (lbl != null && lbl.isNotEmpty) return lbl;
+    }
+    return null;
+  }
+
+  static String? _extractKeyRoadName(
+    RoadNetworkMap map,
+    List<String> edgeIds, {
+    String? avoidName,
+  }) {
+    final kmByRoad = <String, double>{};
+    for (final id in edgeIds) {
+      final edge = map.edgeById(id);
+      if (edge == null) continue;
+      final name = edge.roadName.trim();
+      if (name.isEmpty ||
+          name.startsWith('Akses menuju ') ||
+          name == 'Jalan Raya Pulau Jawa' ||
+          name == 'Jalan Arteri Serang' ||
+          name == 'Jalan Kolektor Serang' ||
+          name == 'Jalan Penghubung Serang') {
+        continue;
+      }
+      kmByRoad[name] = (kmByRoad[name] ?? 0.0) + edge.distanceKm;
+    }
+    if (kmByRoad.isEmpty) return null;
+    final sorted = kmByRoad.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    if (avoidName != null) {
+      for (final entry in sorted) {
+        if (entry.key.toLowerCase() != avoidName.toLowerCase()) {
+          return entry.key;
+        }
+      }
+    }
+    return sorted.first.key;
   }
 
   AStarResult _runSinglePass({

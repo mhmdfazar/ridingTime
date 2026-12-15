@@ -2367,17 +2367,17 @@ class NavigationController extends ChangeNotifier {
       }
       splits.add(pts.length - 1);
 
-      // Pastikan A* selalu mengutamakan jalur utama arteri nasional (Jalan Raya Serang-Jakarta,
-      // Pantura, Bogor-Puncak-Cianjur-Bandung) dibanding jalur alternatif lebih lambat.
+      // Gunakan bobot murni (1.0) untuk semua koridor arteri utama agar perbandingan
+      // pergi-pulang 100% simetris dan A* selalu memilih rute terpendek & paling masuk akal.
       final pathDuration = path.durationSeconds > 0
           ? path.durationSeconds
-          : (path.distanceKm / 42.0 * 3600.0);
-      final double arterialWeight = rIdx == 0 && !path.isJalanTikus
+          : (path.distanceKm / 46.0 * 3600.0);
+      final double arterialWeight = (rIdx == 0 || path.isJalanTikus)
           ? 1.0
-          : (path.isJalanTikus
-                ? 1.0
-                : (pathDuration / math.max(1.0, primaryDuration))
-                    .clamp(1.06, 1.38));
+          : (pathDuration > primaryDuration * 1.12
+                ? (pathDuration / math.max(1.0, primaryDuration))
+                    .clamp(1.02, 1.18)
+                : 1.0);
 
       String prevId = effectiveOriginId;
       for (int s = 1; s < splits.length; s++) {
@@ -2398,7 +2398,7 @@ class NavigationController extends ChangeNotifier {
               label: path.isJalanTikus
                   ? 'Pintas Motor $s ($stepRoadName)'
                   : 'Ruas $stepRoadName',
-              district: 'Pulau Jawa · Jalan Nyata',
+              district: path.corridorLabel ?? 'Pulau Jawa · Jalan Nyata',
             ),
           );
         }
@@ -2416,6 +2416,7 @@ class NavigationController extends ChangeNotifier {
             isOsrmSnapped: true,
             isMotorcycleShortcut: path.isJalanTikus,
             arterialCostFactor: arterialWeight,
+            corridorLabel: path.corridorLabel,
           ),
         );
         prevId = nextId;
