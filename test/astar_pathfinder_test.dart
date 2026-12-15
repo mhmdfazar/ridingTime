@@ -926,4 +926,227 @@ void main() {
       session3.dispose();
     });
   });
+
+  group('Multi-Region Java Road Segments & Scoped Corridor A*', () {
+    test('OsrmRouteService.regionLabelFor identifies cities across all 6 Java provinces', () {
+      expect(
+        OsrmRouteService.regionLabelFor(const LatLng(-6.1174, 106.1537)),
+        contains('Serang'),
+      );
+      expect(
+        OsrmRouteService.regionLabelFor(const LatLng(-6.1754, 106.8272)),
+        contains('DKI Jakarta'),
+      );
+      expect(
+        OsrmRouteService.regionLabelFor(const LatLng(-6.5971, 106.8060)),
+        contains('Bogor'),
+      );
+      expect(
+        OsrmRouteService.regionLabelFor(const LatLng(-6.9175, 107.6191)),
+        contains('Bandung'),
+      );
+      expect(
+        OsrmRouteService.regionLabelFor(const LatLng(-6.8380, 107.9270)),
+        contains('Sumedang'),
+      );
+      expect(
+        OsrmRouteService.regionLabelFor(const LatLng(-6.7063, 108.5570)),
+        contains('Cirebon'),
+      );
+      expect(
+        OsrmRouteService.regionLabelFor(const LatLng(-6.9904, 110.4229)),
+        contains('Semarang'),
+      );
+      expect(
+        OsrmRouteService.regionLabelFor(const LatLng(-7.7928, 110.3658)),
+        contains('Yogyakarta'),
+      );
+      expect(
+        OsrmRouteService.regionLabelFor(const LatLng(-7.2575, 112.7521)),
+        contains('Surabaya'),
+      );
+    });
+
+    test('OsrmRouteService.buildMergedRoadSegments preserves full cross-Java named roads with exact continuity', () {
+      const pSerang = LatLng(-6.1174, 106.1537);
+      const pBogor = LatLng(-6.5971, 106.8060);
+      const pPuncak = LatLng(-6.6820, 106.9420);
+      const pBandung = LatLng(-6.9175, 107.6191);
+      const pSumedang = LatLng(-6.8380, 107.9270);
+      const pCirebon = LatLng(-6.7063, 108.5570);
+
+      final raw = [
+        const RawNamedSegment(
+          points: [pSerang, LatLng(-6.35, 106.50), pBogor],
+          roadName: 'Jalan Raya Bogor - Jakarta',
+        ),
+        // Segmen mikro tanpa nama (seperti bundaran) harus diserap tanpa memutus jalur.
+        const RawNamedSegment(
+          points: [pBogor, LatLng(-6.600, 106.810)],
+          roadName: '',
+        ),
+        const RawNamedSegment(
+          points: [LatLng(-6.600, 106.810), pPuncak, pBandung],
+          roadName: 'Jalan Raya Puncak (Jalan Nasional 2)',
+        ),
+        const RawNamedSegment(
+          points: [pBandung, pSumedang],
+          roadName: 'Jalan Raya Bandung - Sumedang (Jalan Nasional 11)',
+        ),
+        const RawNamedSegment(
+          points: [pSumedang, pCirebon],
+          roadName: 'Jalan Nasional 11',
+        ),
+      ];
+      final fullPoly = [pSerang, const LatLng(-6.35, 106.50), pBogor, pPuncak, pBandung, pSumedang, pCirebon];
+      final totalKm = RoadNetworkMap.computePolylineKm(fullPoly);
+
+      final merged = OsrmRouteService.buildMergedRoadSegments(
+        rawSegments: raw,
+        fullPolyline: fullPoly,
+        totalRouteKm: totalKm,
+        fallbackRoadName: 'Jalan Nasional Pulau Jawa',
+      );
+
+      expect(merged.length, greaterThanOrEqualTo(4));
+      final names = merged.map((s) => s.roadName).toList();
+      expect(names.any((n) => n.contains('Bogor')), isTrue);
+      expect(names.any((n) => n.contains('Bandung - Sumedang')), isTrue);
+      expect(names.any((n) => n.contains('Nasional 11')), isTrue);
+
+      final regions = merged.map((s) => s.regionLabel).toList();
+      expect(regions.any((r) => r.contains('Jawa Barat')), isTrue);
+
+      // Pastikan seluruh segmen bersambung sempurna tanpa celah.
+      for (int i = 1; i < merged.length; i++) {
+        expect(
+          merged[i].points.first.latitude,
+          closeTo(merged[i - 1].points.last.latitude, 1e-6),
+        );
+        expect(
+          merged[i].points.first.longitude,
+          closeTo(merged[i - 1].points.last.longitude, 1e-6),
+        );
+      }
+    });
+
+    test('AStarPathfinder with allowedEdgeIds evaluates multi-corridor Java roads with region & corridor labels and skips unrelated local branches', () {
+      const nStart = RoadNode(
+        id: 'n_s',
+        position: LatLng(-6.1174, 106.1537),
+        label: 'Alun-Alun Kota Serang',
+        district: 'Kota Serang, Banten',
+      );
+      const nLocalAnyer = RoadNode(
+        id: 'n_anyer_noise',
+        position: LatLng(-6.0714, 105.8878),
+        label: 'Pantai Anyer',
+        district: 'Anyer (Kab. Serang), Banten',
+      );
+      const nBogor = RoadNode(
+        id: 'n_bogor',
+        position: LatLng(-6.5971, 106.8060),
+        label: 'Jalan Raya Bogor',
+        district: 'Kota Bogor, Jawa Barat',
+      );
+      const nKarawang = RoadNode(
+        id: 'n_karawang',
+        position: LatLng(-6.3020, 107.3020),
+        label: 'Jalan Nasional 1',
+        district: 'Karawang, Jawa Barat',
+      );
+      const nGoal = RoadNode(
+        id: 'n_bdg',
+        position: LatLng(-6.9175, 107.6191),
+        label: 'Bandung',
+        district: 'Kota Bandung, Jawa Barat',
+      );
+
+      final map = _buildTestGraph(
+        nodes: const [nStart, nLocalAnyer, nBogor, nKarawang, nGoal],
+        edges: [
+          RoadEdge(
+            id: 'e_local_noise',
+            fromNodeId: 'n_s',
+            toNodeId: 'n_anyer_noise',
+            roadClass: RoadClass.street,
+            traffic: RoadTraffic.lancar,
+            geometry: [nStart.position, nLocalAnyer.position],
+            roadName: 'Jalan Raya Sirih Serang',
+            isOsrmSnapped: true,
+          ),
+          RoadEdge(
+            id: 'e_c1_a',
+            fromNodeId: 'n_s',
+            toNodeId: 'n_bogor',
+            roadClass: RoadClass.arterial,
+            traffic: RoadTraffic.lancar,
+            geometry: [nStart.position, nBogor.position],
+            roadName: 'Jalan Raya Bogor',
+            isOsrmSnapped: true,
+            corridorLabel: 'Jalur Utama Bogor – Puncak – Cianjur',
+          ),
+          RoadEdge(
+            id: 'e_c1_b',
+            fromNodeId: 'n_bogor',
+            toNodeId: 'n_bdg',
+            roadClass: RoadClass.arterial,
+            traffic: RoadTraffic.lancar,
+            geometry: [nBogor.position, nGoal.position],
+            roadName: 'Jalan Raya Puncak',
+            isOsrmSnapped: true,
+            corridorLabel: 'Jalur Utama Bogor – Puncak – Cianjur',
+          ),
+          RoadEdge(
+            id: 'e_c2_a',
+            fromNodeId: 'n_s',
+            toNodeId: 'n_karawang',
+            roadClass: RoadClass.avenue,
+            traffic: RoadTraffic.lancar,
+            geometry: [nStart.position, nKarawang.position],
+            roadName: 'Jalan Nasional 1',
+            isOsrmSnapped: true,
+            corridorLabel: 'Jalur Alternatif Utara (Karawang – Purwakarta)',
+          ),
+          RoadEdge(
+            id: 'e_c2_b',
+            fromNodeId: 'n_karawang',
+            toNodeId: 'n_bdg',
+            roadClass: RoadClass.avenue,
+            traffic: RoadTraffic.lancar,
+            geometry: [nKarawang.position, nGoal.position],
+            roadName: 'Jalan Raya Purwakarta',
+            isOsrmSnapped: true,
+            corridorLabel: 'Jalur Alternatif Utara (Karawang – Purwakarta)',
+          ),
+        ],
+      );
+
+      const pathfinder = AStarPathfinder();
+      final res = pathfinder.findPath(
+        map: map,
+        originNodeId: 'n_s',
+        destinationNodeId: 'n_bdg',
+        allowedEdgeIds: const {'e_c1_a', 'e_c1_b', 'e_c2_a', 'e_c2_b'},
+      );
+
+      expect(res.found, isTrue);
+      // Pastikan cabang lokal Serang/Anyer yang di luar koridor TIDAK dievaluasi.
+      expect(
+        res.steps.any((s) => s.currentNodeId == 'n_anyer_noise'),
+        isFalse,
+      );
+      // Pastikan wilayah Jawa Barat & label koridor tercatat di langkah evaluasi A*.
+      expect(
+        res.steps.any((s) => (s.regionLabel ?? '').contains('Jawa Barat')),
+        isTrue,
+      );
+      expect(
+        res.steps.any((s) => (s.corridorLabel ?? '').contains('Bogor')),
+        isTrue,
+      );
+      // Kedua koridor tetap tersedia pada perbandingan kandidat rute.
+      expect(res.routeCandidates.length, 2);
+    });
+  });
 }

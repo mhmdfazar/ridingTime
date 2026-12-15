@@ -64,6 +64,8 @@ class AStarStep {
     this.hScore = 0.0,
     this.nodeLabel,
     this.roadName,
+    this.regionLabel,
+    this.corridorLabel,
     this.openListPreview = const [],
   });
 
@@ -93,6 +95,12 @@ class AStarStep {
 
   /// Nama ruas jalan yang baru dilalui untuk mencapai simpul ini.
   final String? roadName;
+
+  /// Wilayah kota/kabupaten & provinsi (seluruh Pulau Jawa) tempat simpul berada.
+  final String? regionLabel;
+
+  /// Label koridor utama/alternatif tempat ruas ini berada (mis. Jalur Pantura / Jalur Puncak).
+  final String? corridorLabel;
 
   /// Pratinjau kandidat terbaik pada Open List saat langkah ini dievaluasi.
   final List<AStarOpenEntry> openListPreview;

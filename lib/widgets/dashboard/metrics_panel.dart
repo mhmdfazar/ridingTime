@@ -40,16 +40,16 @@ class MetricsPanel extends StatelessWidget {
                 ? '${metrics.totalDistanceKm.toStringAsFixed(2)} km'
                 : '-- km';
             final distanceSub = metrics != null
-                ? '${metrics.segmentCount} ruas jalan · ~${metrics.estimatedMinutes.round().clamp(1, 999)} mnt'
+                ? '${metrics.segmentCount} ruas jalan · ${_formatCompactEta(metrics.estimatedMinutes)}'
                 : 'Pilih titik Goal State';
 
             final checkedTitle = result == null
-                ? '-- simpang'
-                : '$evaluatedCount simpang';
+                ? '-- ruas'
+                : '$evaluatedCount ruas';
             final checkedSub = controller.phase == RidePhase.searchingPath
                 ? 'Menelusuri cabang jalan...'
                 : metrics != null
-                ? '$coveragePct% jaringan Serang'
+                ? '$coveragePct% jaringan jalan'
                 : 'Menunggu rute';
 
             final durationTitle = result == null
@@ -111,6 +111,14 @@ class MetricsPanel extends StatelessWidget {
         );
       },
     );
+  }
+
+  static String _formatCompactEta(double minutes) {
+    final totalMin = minutes.round().clamp(1, 9999);
+    if (totalMin < 60) return '~$totalMin mnt';
+    final h = totalMin ~/ 60;
+    final m = totalMin % 60;
+    return m == 0 ? '~${h}j' : '~${h}j ${m}m';
   }
 }
 

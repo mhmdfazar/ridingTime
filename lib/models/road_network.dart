@@ -542,14 +542,23 @@ class RoadNetworkMap {
   RoadNetworkMap withAppendedGraph({
     List<RoadNode> extraNodes = const [],
     List<RoadEdge> extraEdges = const [],
+    List<String> removeNodePrefixes = const [],
+    List<String> removeEdgePrefixes = const [],
   }) {
-    if (extraNodes.isEmpty && extraEdges.isEmpty) return this;
+    if (extraNodes.isEmpty &&
+        extraEdges.isEmpty &&
+        removeNodePrefixes.isEmpty &&
+        removeEdgePrefixes.isEmpty) {
+      return this;
+    }
     final nextNodeMap = <String, RoadNode>{
-      for (final n in nodes) n.id: n,
+      for (final n in nodes)
+        if (!removeNodePrefixes.any((p) => n.id.startsWith(p))) n.id: n,
       for (final n in extraNodes) n.id: n,
     };
     final nextEdgeMap = <String, RoadEdge>{
-      for (final e in edges) e.id: e,
+      for (final e in edges)
+        if (!removeEdgePrefixes.any((p) => e.id.startsWith(p))) e.id: e,
       for (final e in extraEdges) e.id: e,
     };
     return RoadNetworkMap(

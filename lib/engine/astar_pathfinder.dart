@@ -38,6 +38,7 @@ class AStarPathfinder {
     bool computeAlternative = true,
     bool allowJalanTikus = false,
     bool excludeUnsnappedApprox = false,
+    Set<String>? allowedEdgeIds,
   }) {
     final primary = _runSinglePass(
       map: map,
@@ -45,6 +46,7 @@ class AStarPathfinder {
       destinationNodeId: destinationNodeId,
       allowJalanTikus: allowJalanTikus,
       excludeUnsnappedApprox: excludeUnsnappedApprox,
+      allowedEdgeIds: allowedEdgeIds,
     );
 
     if (!primary.found || primary.edgePath.isEmpty) {
@@ -212,6 +214,7 @@ class AStarPathfinder {
           destinationNodeId: destinationNodeId,
           allowJalanTikus: false,
           excludeUnsnappedApprox: excludeUnsnappedApprox,
+          allowedEdgeIds: allowedEdgeIds,
         );
         final savedKm =
             mainRoadOnly.metrics.totalDistanceKm - primary.metrics.totalDistanceKm;
@@ -246,6 +249,7 @@ class AStarPathfinder {
           penalizedEdgeIds: penalizedEdges,
           allowJalanTikus: allowJalanTikus,
           excludeUnsnappedApprox: excludeUnsnappedApprox,
+          allowedEdgeIds: allowedEdgeIds,
         );
         maybeAddCandidate(
           corridorAlt,
@@ -268,6 +272,7 @@ class AStarPathfinder {
           penalizedEdgeIds: altPen,
           allowJalanTikus: allowJalanTikus,
           excludeUnsnappedApprox: excludeUnsnappedApprox,
+          allowedEdgeIds: allowedEdgeIds,
         );
         maybeAddCandidate(
           secondAlt,
@@ -385,6 +390,7 @@ class AStarPathfinder {
     Set<String> penalizedEdgeIds = const {},
     bool allowJalanTikus = false,
     bool excludeUnsnappedApprox = false,
+    Set<String>? allowedEdgeIds,
   }) {
     final originNode = map.nodeById(originNodeId);
     final goalNode = map.nodeById(destinationNodeId);
@@ -411,6 +417,7 @@ class AStarPathfinder {
             gScore: 0.0,
             hScore: 0.0,
             nodeLabel: originNode.label ?? originNodeId,
+            regionLabel: originNode.district,
           ),
         ],
         metrics: const AStarMetrics(
@@ -426,7 +433,20 @@ class AStarPathfinder {
       );
     }
 
-    final totalNodes = math.max(1, map.nodes.length);
+    final int totalNodes;
+    if (allowedEdgeIds != null && allowedEdgeIds.isNotEmpty) {
+      final scopedNodes = <String>{originNodeId, destinationNodeId};
+      for (final eId in allowedEdgeIds) {
+        final e = map.edgeById(eId);
+        if (e != null) {
+          scopedNodes.add(e.fromNodeId);
+          scopedNodes.add(e.toNodeId);
+        }
+      }
+      totalNodes = math.max(1, scopedNodes.length);
+    } else {
+      totalNodes = math.max(1, map.nodes.length);
+    }
     final gScore = <String, double>{originNodeId: 0.0};
     final hScoreMap = <String, double>{};
     final fScore = <String, double>{};
@@ -509,6 +529,8 @@ class AStarPathfinder {
             hScore: current.hScore,
             nodeLabel: currentNodeObj?.label ?? currentId,
             roadName: arrivedEdgeObj?.roadName,
+            regionLabel: currentNodeObj?.district,
+            corridorLabel: arrivedEdgeObj?.corridorLabel,
             openListPreview: buildOpenPreview(),
           ),
         );
@@ -520,6 +542,9 @@ class AStarPathfinder {
       final edges = map.edgesFrom(currentId);
 
       for (final edge in edges) {
+        if (allowedEdgeIds != null && !allowedEdgeIds.contains(edge.id)) {
+          continue;
+        }
         if (excludeUnsnappedApprox && !edge.isOsrmSnapped) {
           continue;
         }
@@ -581,6 +606,8 @@ class AStarPathfinder {
           hScore: current.hScore,
           nodeLabel: currentNodeObj?.label ?? currentId,
           roadName: arrivedEdgeObj?.roadName,
+          regionLabel: currentNodeObj?.district,
+          corridorLabel: arrivedEdgeObj?.corridorLabel,
           openListPreview: buildOpenPreview(),
         ),
       );

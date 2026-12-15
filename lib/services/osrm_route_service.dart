@@ -6,6 +6,20 @@ import 'package:latlong2/latlong.dart';
 import '../models/road_network.dart';
 import 'history_storage.dart';
 
+/// Satu segmen ruas jalan raya asli beserta nama jalan & wilayah/daerah geografisnya
+/// sepanjang rute (Banten, DKI Jakarta, Jabar, Jateng, DIY, hingga Jatim).
+class DynamicRoadSegment {
+  const DynamicRoadSegment({
+    required this.points,
+    required this.roadName,
+    required this.regionLabel,
+  });
+
+  final List<LatLng> points;
+  final String roadName;
+  final String regionLabel;
+}
+
 /// Satu hasil rute geometri real-time untuk titik dinamis & lintas kota Pulau Jawa.
 class DynamicOsrmPath {
   const DynamicOsrmPath({
@@ -21,6 +35,7 @@ class DynamicOsrmPath {
     this.usesTollRoad = false,
     this.isPrimaryArterial = false,
     this.stepRoadNames = const [],
+    this.roadSegments = const [],
     this.corridorLabel,
   });
 
@@ -36,6 +51,9 @@ class DynamicOsrmPath {
   final bool usesTollRoad;
   final bool isPrimaryArterial;
   final List<String> stepRoadNames;
+
+  /// Daftar lengkap segmen ruas jalan bernama asli dari awal hingga tujuan lintas seluruh daerah.
+  final List<DynamicRoadSegment> roadSegments;
   final String? corridorLabel;
 }
 
@@ -791,6 +809,7 @@ class OsrmRouteService {
         bool usesToll = summary['has_toll'] == true;
         final durationSec = (summary['time'] as num?)?.toDouble() ?? 0.0;
         final stepNames = <String>[];
+        final rawSegments = <RawNamedSegment>[];
 
         for (final rawLeg in legs) {
           if (rawLeg is! Map<String, dynamic>) continue;
@@ -817,17 +836,39 @@ class OsrmRouteService {
               if (m['toll'] == true) {
                 usesToll = true;
               }
-              final sNames = m['street_names'];
-              if (sNames is List) {
-                for (final rawName in sNames) {
-                  final clean = rawName.toString().trim();
-                  if (clean.isEmpty) continue;
-                  if (_isTollRoadName(clean.toLowerCase())) {
-                    usesToll = true;
-                  } else if (!stepNames.contains(clean)) {
-                    stepNames.add(clean);
+              final chosenNames = <String>[];
+              for (final field in ['street_names', 'begin_street_names']) {
+                final sNames = m[field];
+                if (sNames is List) {
+                  for (final rawName in sNames) {
+                    final clean = rawName.toString().trim();
+                    if (clean.isEmpty) continue;
+                    if (_isTollRoadName(clean.toLowerCase())) {
+                      usesToll = true;
+                    } else {
+                      if (!stepNames.contains(clean)) {
+                        stepNames.add(clean);
+                      }
+                      if (!chosenNames.contains(clean)) {
+                        chosenNames.add(clean);
+                      }
+                    }
                   }
                 }
+              }
+
+              final bIdx = (m['begin_shape_index'] as num?)?.toInt();
+              final eIdx = (m['end_shape_index'] as num?)?.toInt();
+              if (bIdx != null &&
+                  eIdx != null &&
+                  bIdx >= 0 &&
+                  eIdx < decodedPts.length &&
+                  eIdx > bIdx) {
+                final segPts = decodedPts.sublist(bIdx, eIdx + 1);
+                final cleanName = _pickBestRoadName(chosenNames);
+                rawSegments.add(
+                  RawNamedSegment(points: segPts, roadName: cleanName),
+                );
               }
             }
           }
@@ -844,8 +885,30 @@ class OsrmRouteService {
         }
         if (!SerangGeoBounds.isValidJavaPolyline(pts)) continue;
 
-        final primaryRoad = stepNames.isNotEmpty
-            ? stepNames.take(2).join(' · ')
+        final totalRouteKm = RoadNetworkMap.computePolylineKm(pts);
+        final mergedSegments = buildMergedRoadSegments(
+          rawSegments: rawSegments,
+          fullPolyline: pts,
+          totalRouteKm: totalRouteKm,
+          fallbackRoadName: corridorLabel ??
+              (isJalanTikus
+                  ? 'Jalur Motor / Jalan Tikus'
+                  : 'Jalan Raya Nasional Pulau Jawa'),
+        );
+
+        final cleanUniqueNames = <String>[];
+        for (final seg in mergedSegments) {
+          if (seg.roadName.isNotEmpty &&
+              !cleanUniqueNames.contains(seg.roadName)) {
+            cleanUniqueNames.add(seg.roadName);
+          }
+        }
+        final finalStepNames = cleanUniqueNames.isNotEmpty
+            ? cleanUniqueNames
+            : stepNames;
+
+        final primaryRoad = finalStepNames.isNotEmpty
+            ? finalStepNames.take(2).join(' · ')
             : (isJalanTikus
                   ? 'Jalur Motor / Jalan Tikus'
                   : 'Jalan Raya Arteri Pulau Jawa');
@@ -856,7 +919,7 @@ class OsrmRouteService {
             roadName: isJalanTikus
                 ? 'Jalan Tikus via $primaryRoad'
                 : primaryRoad,
-            distanceKm: RoadNetworkMap.computePolylineKm(pts),
+            distanceKm: totalRouteKm,
             durationSeconds: durationSec,
             isJalanTikus: isJalanTikus,
             snappedFrom: pts.first,
@@ -865,7 +928,8 @@ class OsrmRouteService {
             destinationSnapDistanceMeters: destGapM,
             usesTollRoad: usesToll,
             isPrimaryArterial: !isJalanTikus && idx == 0,
-            stepRoadNames: List<String>.unmodifiable(stepNames.take(12)),
+            stepRoadNames: List<String>.unmodifiable(finalStepNames),
+            roadSegments: List<DynamicRoadSegment>.unmodifiable(mergedSegments),
             corridorLabel: corridorLabel,
           ),
         );
@@ -1015,22 +1079,22 @@ class OsrmRouteService {
             : 'Jalan Raya Pulau Jawa';
         bool usesToll = false;
         final stepNames = <String>[];
+        final rawSegments = <RawNamedSegment>[];
 
         final legs = rawRoute['legs'];
         if (legs is List && legs.isNotEmpty) {
-          final firstLeg = legs.first;
-          if (firstLeg is Map<String, dynamic>) {
-            final summary = (firstLeg['summary'] ?? '').toString().trim();
+          for (final rawLeg in legs) {
+            if (rawLeg is! Map<String, dynamic>) continue;
+            final summary = (rawLeg['summary'] ?? '').toString().trim();
             if (summary.isNotEmpty) {
               if (_isTollRoadName(summary.toLowerCase())) {
                 usesToll = true;
-              } else {
-                bestName = isJalanTikus
-                    ? 'Jalan Tikus via $summary'
-                    : summary;
+              } else if (bestName == 'Jalan Raya Pulau Jawa' ||
+                  bestName == 'Jalur Motor / Jalan Tikus') {
+                bestName = isJalanTikus ? 'Jalan Tikus via $summary' : summary;
               }
             }
-            final steps = firstLeg['steps'];
+            final steps = rawLeg['steps'];
             if (steps is List) {
               for (final step in steps) {
                 if (step is! Map<String, dynamic>) continue;
@@ -1040,10 +1104,39 @@ class OsrmRouteService {
                     _isTollRoadName(sRef.toLowerCase())) {
                   usesToll = true;
                 }
-                if (sName.isNotEmpty &&
-                    !_isTollRoadName(sName.toLowerCase()) &&
-                    !stepNames.contains(sName)) {
-                  stepNames.add(sName);
+                final label = _pickBestRoadName([
+                  if (sName.isNotEmpty && !_isTollRoadName(sName.toLowerCase()))
+                    sName,
+                  if (sRef.isNotEmpty && !_isTollRoadName(sRef.toLowerCase()))
+                    'Jalan Nasional $sRef',
+                ]);
+                if (label.isNotEmpty && !stepNames.contains(label)) {
+                  stepNames.add(label);
+                }
+
+                final sGeom = step['geometry'];
+                if (sGeom is Map<String, dynamic>) {
+                  final sCoords = sGeom['coordinates'];
+                  if (sCoords is List && sCoords.length >= 2) {
+                    final sPts = <LatLng>[];
+                    for (final c in sCoords) {
+                      if (c is List && c.length >= 2) {
+                        final lon = (c[0] as num?)?.toDouble();
+                        final lat = (c[1] as num?)?.toDouble();
+                        if (lat != null && lon != null) {
+                          final p = LatLng(lat, lon);
+                          if (SerangGeoBounds.isValidJavaCoord(p)) {
+                            sPts.add(p);
+                          }
+                        }
+                      }
+                    }
+                    if (sPts.length >= 2) {
+                      rawSegments.add(
+                        RawNamedSegment(points: sPts, roadName: label),
+                      );
+                    }
+                  }
                 }
               }
             }
@@ -1051,11 +1144,29 @@ class OsrmRouteService {
         }
 
         final durationSec = (rawRoute['duration'] as num?)?.toDouble() ?? 0.0;
+        final totalRouteKm = RoadNetworkMap.computePolylineKm(pts);
+        final mergedSegments = buildMergedRoadSegments(
+          rawSegments: rawSegments,
+          fullPolyline: pts,
+          totalRouteKm: totalRouteKm,
+          fallbackRoadName: bestName,
+        );
+        final cleanUniqueNames = <String>[];
+        for (final seg in mergedSegments) {
+          if (seg.roadName.isNotEmpty &&
+              !cleanUniqueNames.contains(seg.roadName)) {
+            cleanUniqueNames.add(seg.roadName);
+          }
+        }
+        final finalStepNames = cleanUniqueNames.isNotEmpty
+            ? cleanUniqueNames
+            : stepNames;
+
         parsed.add(
           DynamicOsrmPath(
             points: List<LatLng>.unmodifiable(pts),
             roadName: bestName,
-            distanceKm: RoadNetworkMap.computePolylineKm(pts),
+            distanceKm: totalRouteKm,
             durationSeconds: durationSec,
             isJalanTikus: isJalanTikus,
             snappedFrom: pts.first,
@@ -1064,7 +1175,8 @@ class OsrmRouteService {
             destinationSnapDistanceMeters: effDestSnapM,
             usesTollRoad: usesToll,
             isPrimaryArterial: isPrimaryArterial && parsed.isEmpty,
-            stepRoadNames: List<String>.unmodifiable(stepNames.take(12)),
+            stepRoadNames: List<String>.unmodifiable(finalStepNames),
+            roadSegments: List<DynamicRoadSegment>.unmodifiable(mergedSegments),
           ),
         );
       }
@@ -1598,6 +1710,476 @@ class OsrmRouteService {
     }
     return false;
   }
+
+  /// Memilih nama ruas jalan raya asli terbaik dari daftar label Valhalla/OSRM,
+  /// menyingkirkan nama generik seperti "Bundaran"/"Ramp" dan merapikan nomor
+  /// Jalan Nasional (mis. `1`, `2`, `3`, `11` -> `Jalan Nasional 11`).
+  static String _pickBestRoadName(List<String> names) {
+    String? bestStreet;
+    String? nationalRef;
+
+    for (final raw in names) {
+      final clean = raw.trim().replaceAll(RegExp(r'\s+'), ' ');
+      if (clean.isEmpty) continue;
+      final lower = clean.toLowerCase();
+      if (_isTollRoadName(lower)) continue;
+      if (_isGenericRoadLabel(lower)) continue;
+
+      final pureNumMatch = RegExp(r'^(?:n|jn|rn)?\s*(\d{1,3})$').firstMatch(lower);
+      if (pureNumMatch != null) {
+        nationalRef ??= pureNumMatch.group(1);
+        continue;
+      }
+
+      final natMatch = RegExp(
+        r'^(?:jalan|rute)\s+nasional\s+(\d{1,3})$',
+      ).firstMatch(lower);
+      if (natMatch != null) {
+        nationalRef ??= natMatch.group(1);
+        continue;
+      }
+
+      if (RegExp(r'[a-zA-Z]{3,}').hasMatch(clean)) {
+        if (bestStreet == null || clean.length > bestStreet.length) {
+          bestStreet = clean;
+        }
+      }
+    }
+
+    if (bestStreet != null && nationalRef != null) {
+      if (bestStreet.toLowerCase().contains('nasional')) {
+        return bestStreet;
+      }
+      return '$bestStreet (Jalan Nasional $nationalRef)';
+    }
+    if (bestStreet != null) return bestStreet;
+    if (nationalRef != null) return 'Jalan Nasional $nationalRef';
+    return '';
+  }
+
+  static bool _isGenericRoadLabel(String lower) {
+    return lower == 'bundaran' ||
+        lower == 'roundabout' ||
+        lower == 'rotary' ||
+        lower == 'putaran' ||
+        lower == 'u-turn' ||
+        lower == 'ramp' ||
+        lower == 'link' ||
+        lower == 'exit' ||
+        lower == 'unnamed' ||
+        lower == 'jalan tanpa nama' ||
+        lower.startsWith('bundaran ') && lower.length <= 12;
+  }
+
+  /// Menentukan label kota/kabupaten & provinsi di seluruh Pulau Jawa (Banten,
+  /// DKI Jakarta, Jawa Barat, Jawa Tengah, DIY, dan Jawa Timur) berdasarkan koordinat.
+  static String regionLabelFor(LatLng pos) {
+    String bestLabel = 'Pulau Jawa';
+    double bestDist = double.infinity;
+    for (final reg in _javaRegions) {
+      final d = haversineDistanceKm(pos, LatLng(reg.lat, reg.lng));
+      if (d < bestDist) {
+        bestDist = d;
+        bestLabel = reg.label;
+      }
+    }
+    return bestLabel;
+  }
+
+  static const List<({String label, double lat, double lng})> _javaRegions = [
+    // Banten
+    (label: 'Kota Serang, Banten', lat: -6.1174, lng: 106.1537),
+    (label: 'Ciruas (Kab. Serang), Banten', lat: -6.1070, lng: 106.2355),
+    (label: 'Cikande (Kab. Serang), Banten', lat: -6.2045, lng: 106.3640),
+    (label: 'Kramatwatu (Kab. Serang), Banten', lat: -6.0640, lng: 106.1040),
+    (label: 'Anyer (Kab. Serang), Banten', lat: -6.0714, lng: 105.8878),
+    (label: 'Cilegon, Banten', lat: -6.0025, lng: 106.0112),
+    (label: 'Merak (Cilegon), Banten', lat: -5.9304, lng: 105.9990),
+    (label: 'Pandeglang, Banten', lat: -6.3089, lng: 106.1067),
+    (label: 'Rangkasbitung (Lebak), Banten', lat: -6.3596, lng: 106.2496),
+    (label: 'Balaraja (Kab. Tangerang), Banten', lat: -6.1972, lng: 106.4622),
+    (label: 'Tigaraksa (Kab. Tangerang), Banten', lat: -6.2620, lng: 106.4840),
+    (label: 'Kota Tangerang, Banten', lat: -6.1783, lng: 106.6319),
+    (label: 'Tangerang Selatan, Banten', lat: -6.3006, lng: 106.7126),
+    // DKI Jakarta
+    (label: 'Jakarta Barat, DKI Jakarta', lat: -6.1674, lng: 106.7637),
+    (label: 'Jakarta Pusat, DKI Jakarta', lat: -6.1805, lng: 106.8284),
+    (label: 'Jakarta Utara, DKI Jakarta', lat: -6.1384, lng: 106.8640),
+    (label: 'Jakarta Selatan, DKI Jakarta', lat: -6.2615, lng: 106.8106),
+    (label: 'Jakarta Timur, DKI Jakarta', lat: -6.2250, lng: 106.9004),
+    // Jawa Barat
+    (label: 'Kota Bekasi, Jawa Barat', lat: -6.2383, lng: 106.9756),
+    (label: 'Cikarang (Kab. Bekasi), Jawa Barat', lat: -6.2710, lng: 107.1520),
+    (label: 'Depok, Jawa Barat', lat: -6.4025, lng: 106.7942),
+    (label: 'Cibinong (Kab. Bogor), Jawa Barat', lat: -6.4816, lng: 106.8540),
+    (label: 'Kota Bogor, Jawa Barat', lat: -6.5971, lng: 106.8060),
+    (label: 'Puncak / Cisarua (Bogor), Jawa Barat', lat: -6.6820, lng: 106.9420),
+    (label: 'Cianjur, Jawa Barat', lat: -6.8168, lng: 107.1425),
+    (label: 'Sukabumi, Jawa Barat', lat: -6.9277, lng: 106.9300),
+    (label: 'Karawang, Jawa Barat', lat: -6.3020, lng: 107.3020),
+    (label: 'Cikampek (Karawang), Jawa Barat', lat: -6.4167, lng: 107.4547),
+    (label: 'Purwakarta, Jawa Barat', lat: -6.5569, lng: 107.4433),
+    (label: 'Subang, Jawa Barat', lat: -6.5715, lng: 107.7587),
+    (label: 'Pamanukan (Subang), Jawa Barat', lat: -6.2833, lng: 107.8167),
+    (label: 'Padalarang (Bandung Barat), Jawa Barat', lat: -6.8442, lng: 107.4930),
+    (label: 'Cimahi, Jawa Barat', lat: -6.8722, lng: 107.5425),
+    (label: 'Kota Bandung, Jawa Barat', lat: -6.9175, lng: 107.6191),
+    (label: 'Soreang (Kab. Bandung), Jawa Barat', lat: -7.0253, lng: 107.5206),
+    (label: 'Cileunyi (Kab. Bandung), Jawa Barat', lat: -6.9390, lng: 107.7430),
+    (label: 'Sumedang, Jawa Barat', lat: -6.8380, lng: 107.9270),
+    (label: 'Garut, Jawa Barat', lat: -7.2279, lng: 107.9087),
+    (label: 'Tasikmalaya, Jawa Barat', lat: -7.3274, lng: 108.2207),
+    (label: 'Ciamis, Jawa Barat', lat: -7.3257, lng: 108.3534),
+    (label: 'Banjar, Jawa Barat', lat: -7.3746, lng: 108.5582),
+    (label: 'Majalengka, Jawa Barat', lat: -6.8364, lng: 108.2277),
+    (label: 'Indramayu, Jawa Barat', lat: -6.3276, lng: 108.3249),
+    (label: 'Kuningan, Jawa Barat', lat: -6.9766, lng: 108.4831),
+    (label: 'Cirebon, Jawa Barat', lat: -6.7063, lng: 108.5570),
+    // Jawa Tengah
+    (label: 'Brebes, Jawa Tengah', lat: -6.8731, lng: 109.0422),
+    (label: 'Tegal, Jawa Tengah', lat: -6.8694, lng: 109.1402),
+    (label: 'Pemalang, Jawa Tengah', lat: -6.8906, lng: 109.3808),
+    (label: 'Pekalongan, Jawa Tengah', lat: -6.8898, lng: 109.6746),
+    (label: 'Batang, Jawa Tengah', lat: -6.9081, lng: 109.7305),
+    (label: 'Kendal, Jawa Tengah', lat: -6.9255, lng: 110.2038),
+    (label: 'Kota Semarang, Jawa Tengah', lat: -6.9904, lng: 110.4229),
+    (label: 'Ungaran (Kab. Semarang), Jawa Tengah', lat: -7.1397, lng: 110.4050),
+    (label: 'Demak, Jawa Tengah', lat: -6.8948, lng: 110.6386),
+    (label: 'Kudus, Jawa Tengah', lat: -6.8048, lng: 110.8405),
+    (label: 'Pati, Jawa Tengah', lat: -6.7559, lng: 111.0380),
+    (label: 'Rembang, Jawa Tengah', lat: -6.7086, lng: 111.3416),
+    (label: 'Salatiga, Jawa Tengah', lat: -7.3305, lng: 110.5084),
+    (label: 'Boyolali, Jawa Tengah', lat: -7.5336, lng: 110.5956),
+    (label: 'Surakarta (Solo), Jawa Tengah', lat: -7.5695, lng: 110.8282),
+    (label: 'Sragen, Jawa Tengah', lat: -7.4272, lng: 111.0222),
+    (label: 'Karanganyar, Jawa Tengah', lat: -7.5960, lng: 110.9507),
+    (label: 'Wonogiri, Jawa Tengah', lat: -7.8145, lng: 110.9242),
+    (label: 'Klaten, Jawa Tengah', lat: -7.7058, lng: 110.6064),
+    (label: 'Magelang, Jawa Tengah', lat: -7.4797, lng: 110.2177),
+    (label: 'Temanggung, Jawa Tengah', lat: -7.3161, lng: 110.1753),
+    (label: 'Wonosobo, Jawa Tengah', lat: -7.3632, lng: 109.9001),
+    (label: 'Purworejo, Jawa Tengah', lat: -7.7124, lng: 110.0082),
+    (label: 'Kebumen, Jawa Tengah', lat: -7.6699, lng: 109.6524),
+    (label: 'Cilacap, Jawa Tengah', lat: -7.7279, lng: 109.0059),
+    (label: 'Purwokerto (Banyumas), Jawa Tengah', lat: -7.4245, lng: 109.2396),
+    (label: 'Purbalingga, Jawa Tengah', lat: -7.3905, lng: 109.3636),
+    (label: 'Banjarnegara, Jawa Tengah', lat: -7.3987, lng: 109.6968),
+    (label: 'Purwodadi (Grobogan), Jawa Tengah', lat: -7.0867, lng: 110.9163),
+    (label: 'Blora, Jawa Tengah', lat: -6.9698, lng: 111.4189),
+    // DI Yogyakarta
+    (label: 'Kulon Progo, DIY', lat: -7.8266, lng: 110.1641),
+    (label: 'Sleman, DIY', lat: -7.7156, lng: 110.3556),
+    (label: 'Kota Yogyakarta, DIY', lat: -7.7928, lng: 110.3658),
+    (label: 'Bantul, DIY', lat: -7.8897, lng: 110.3289),
+    (label: 'Gunungkidul, DIY', lat: -7.9667, lng: 110.6025),
+    // Jawa Timur
+    (label: 'Ngawi, Jawa Timur', lat: -7.4038, lng: 111.4461),
+    (label: 'Magetan, Jawa Timur', lat: -7.6494, lng: 111.3372),
+    (label: 'Madiun, Jawa Timur', lat: -7.6298, lng: 111.5239),
+    (label: 'Caruban (Kab. Madiun), Jawa Timur', lat: -7.5474, lng: 111.6540),
+    (label: 'Ponorogo, Jawa Timur', lat: -7.8686, lng: 111.4620),
+    (label: 'Pacitan, Jawa Timur', lat: -8.1945, lng: 111.1046),
+    (label: 'Nganjuk, Jawa Timur', lat: -7.6051, lng: 111.9035),
+    (label: 'Bojonegoro, Jawa Timur', lat: -7.1502, lng: 111.8817),
+    (label: 'Tuban, Jawa Timur', lat: -6.8976, lng: 112.0649),
+    (label: 'Lamongan, Jawa Timur', lat: -7.1167, lng: 112.4167),
+    (label: 'Gresik, Jawa Timur', lat: -7.1566, lng: 112.6555),
+    (label: 'Mojokerto, Jawa Timur', lat: -7.4722, lng: 112.4336),
+    (label: 'Jombang, Jawa Timur', lat: -7.5460, lng: 112.2331),
+    (label: 'Kediri, Jawa Timur', lat: -7.8480, lng: 112.0178),
+    (label: 'Tulungagung, Jawa Timur', lat: -8.0657, lng: 111.9025),
+    (label: 'Blitar, Jawa Timur', lat: -8.0955, lng: 112.1609),
+    (label: 'Kota Surabaya, Jawa Timur', lat: -7.2575, lng: 112.7521),
+    (label: 'Sidoarjo, Jawa Timur', lat: -7.4478, lng: 112.7183),
+    (label: 'Pasuruan, Jawa Timur', lat: -7.6469, lng: 112.9075),
+    (label: 'Probolinggo, Jawa Timur', lat: -7.7543, lng: 113.2159),
+    (label: 'Kota Malang, Jawa Timur', lat: -7.9666, lng: 112.6326),
+    (label: 'Batu, Jawa Timur', lat: -7.8671, lng: 112.5239),
+    (label: 'Lumajang, Jawa Timur', lat: -8.1335, lng: 113.2248),
+    (label: 'Jember, Jawa Timur', lat: -8.1845, lng: 113.6681),
+    (label: 'Situbondo, Jawa Timur', lat: -7.7063, lng: 114.0098),
+    (label: 'Bondowoso, Jawa Timur', lat: -7.9135, lng: 113.8214),
+    (label: 'Banyuwangi, Jawa Timur', lat: -8.2192, lng: 114.3691),
+  ];
+
+  /// Menggabungkan segmen manuver Valhalla/OSRM menjadi daftar ruas jalan bernama
+  /// asli yang utuh, sambung-menyambung, dan bertanda wilayah (kota/kabupaten + provinsi)
+  /// di sepanjang rute dari Start hingga Goal (tidak pernah terpotong di Banten saja).
+  static List<DynamicRoadSegment> buildMergedRoadSegments({
+    required List<RawNamedSegment> rawSegments,
+    required List<LatLng> fullPolyline,
+    required double totalRouteKm,
+    required String fallbackRoadName,
+  }) {
+    if (fullPolyline.length < 2) return const [];
+
+    final validRaw = <RawNamedSegment>[
+      for (final seg in rawSegments)
+        if (seg.points.length >= 2) seg,
+    ];
+    double rawCoveredKm = 0.0;
+    for (final seg in validRaw) {
+      rawCoveredKm += RoadNetworkMap.computePolylineKm(seg.points);
+    }
+
+    if (validRaw.isEmpty || rawCoveredKm < totalRouteKm * 0.72) {
+      return _slicePolylineByRegion(
+        fullPolyline: fullPolyline,
+        totalRouteKm: totalRouteKm,
+        fallbackRoadName: fallbackRoadName,
+      );
+    }
+
+    // 1. Pecah segmen lintas kota yang sangat panjang (> 24 km) pada batas wilayah
+    //    agar nama daerah sepanjang Jalan Nasional / Pantura muncul detail per kota.
+    final expanded = <_MutableRoadSeg>[];
+    for (final seg in validRaw) {
+      final segKm = RoadNetworkMap.computePolylineKm(seg.points);
+      if (segKm > 24.0 && seg.points.length >= 6) {
+        final subChunks = _splitLongSegmentByRegion(seg.points, seg.roadName);
+        expanded.addAll(subChunks);
+      } else {
+        final mid = seg.points[seg.points.length ~/ 2];
+        expanded.add(
+          _MutableRoadSeg(
+            points: List<LatLng>.from(seg.points),
+            roadName: seg.roadName,
+            regionLabel: regionLabelFor(mid),
+            km: segKm,
+          ),
+        );
+      }
+    }
+
+    // 2. Isi segmen yang belum punya nama jalan dari tetangga terdekat atau wilayahnya.
+    for (int i = 0; i < expanded.length; i++) {
+      if (expanded[i].roadName.isNotEmpty) continue;
+      String inherited = '';
+      if (i > 0 &&
+          expanded[i - 1].roadName.isNotEmpty &&
+          (expanded[i - 1].regionLabel == expanded[i].regionLabel ||
+              expanded[i].km < 1.2)) {
+        inherited = expanded[i - 1].roadName;
+      } else {
+        for (int j = i + 1; j < expanded.length; j++) {
+          if (expanded[j].roadName.isNotEmpty) {
+            inherited = expanded[j].roadName;
+            break;
+          }
+        }
+      }
+      if (inherited.isEmpty) {
+        final cityShort = expanded[i].regionLabel.split(',').first.trim();
+        inherited = 'Jalan Raya $cityShort';
+      }
+      expanded[i].roadName = inherited;
+    }
+
+    // 3. Gabungkan segmen berurutan dengan nama jalan & wilayah yang sama.
+    final coalesced = <_MutableRoadSeg>[];
+    for (final seg in expanded) {
+      if (coalesced.isNotEmpty &&
+          coalesced.last.roadName.toLowerCase() == seg.roadName.toLowerCase() &&
+          coalesced.last.regionLabel == seg.regionLabel) {
+        coalesced.last.appendPoints(seg.points);
+      } else {
+        coalesced.add(seg);
+      }
+    }
+
+    // 4. Serap segmen mikro (belokan pendek / konektor simpang) ke tetangganya
+    //    agar nama jalan utama seluruh daerah tetap utuh tanpa dipenuhi ruas 50 meter.
+    final double minSegKm = totalRouteKm < 15.0
+        ? 0.22
+        : (totalRouteKm < 70.0
+              ? 0.85
+              : (totalRouteKm < 280.0 ? 2.2 : 5.5));
+    final int maxSegments = totalRouteKm < 25.0
+        ? 16
+        : (totalRouteKm < 120.0
+              ? 22
+              : (totalRouteKm < 400.0 ? 28 : 34));
+
+    void absorbIndex(int idx) {
+      if (coalesced.length <= 1) return;
+      final seg = coalesced[idx];
+      if (idx == 0) {
+        final next = coalesced[1];
+        next.prependPoints(seg.points);
+        coalesced.removeAt(0);
+      } else if (idx == coalesced.length - 1) {
+        final prev = coalesced[idx - 1];
+        prev.appendPoints(seg.points);
+        coalesced.removeAt(idx);
+      } else {
+        final prev = coalesced[idx - 1];
+        final next = coalesced[idx + 1];
+        final preferPrev =
+            (prev.regionLabel == seg.regionLabel &&
+                next.regionLabel != seg.regionLabel) ||
+            (prev.regionLabel == next.regionLabel && prev.km <= next.km) ||
+            (prev.regionLabel != seg.regionLabel &&
+                next.regionLabel != seg.regionLabel &&
+                prev.km <= next.km);
+        if (preferPrev) {
+          prev.appendPoints(seg.points);
+        } else {
+          next.prependPoints(seg.points);
+        }
+        coalesced.removeAt(idx);
+      }
+    }
+
+    bool absorbedAny = true;
+    while (absorbedAny && coalesced.length > 4) {
+      absorbedAny = false;
+      for (int i = 0; i < coalesced.length; i++) {
+        if (coalesced.length <= 4) break;
+        if (coalesced[i].km < minSegKm) {
+          absorbIndex(i);
+          absorbedAny = true;
+          break;
+        }
+      }
+    }
+
+    // 5. Batasi maksimum segmen secara halus dengan menyerap segmen terpendek.
+    while (coalesced.length > maxSegments) {
+      int shortestIdx = 1;
+      double shortestKm = double.infinity;
+      for (int i = 1; i < coalesced.length - 1; i++) {
+        if (coalesced[i].km < shortestKm) {
+          shortestKm = coalesced[i].km;
+          shortestIdx = i;
+        }
+      }
+      absorbIndex(shortestIdx);
+    }
+
+    // 6. Pastikan kesinambungan 100% antar ujung segmen & kecocokan dengan ujung polyline penuh.
+    if (coalesced.isEmpty) {
+      return _slicePolylineByRegion(
+        fullPolyline: fullPolyline,
+        totalRouteKm: totalRouteKm,
+        fallbackRoadName: fallbackRoadName,
+      );
+    }
+
+    final firstPts = coalesced.first.points;
+    if (haversineDistanceKm(fullPolyline.first, firstPts.first) <= 0.16 &&
+        ((fullPolyline.first.latitude - firstPts.first.latitude).abs() > 1e-6 ||
+            (fullPolyline.first.longitude - firstPts.first.longitude).abs() >
+                1e-6)) {
+      firstPts.insert(0, fullPolyline.first);
+    }
+    final lastPts = coalesced.last.points;
+    if (haversineDistanceKm(fullPolyline.last, lastPts.last) <= 0.16 &&
+        ((fullPolyline.last.latitude - lastPts.last.latitude).abs() > 1e-6 ||
+            (fullPolyline.last.longitude - lastPts.last.longitude).abs() >
+                1e-6)) {
+      lastPts.add(fullPolyline.last);
+    }
+
+    for (int i = 1; i < coalesced.length; i++) {
+      final prevEnd = coalesced[i - 1].points.last;
+      final currStart = coalesced[i].points.first;
+      if ((prevEnd.latitude - currStart.latitude).abs() > 1e-6 ||
+          (prevEnd.longitude - currStart.longitude).abs() > 1e-6) {
+        coalesced[i].points.insert(0, prevEnd);
+      }
+    }
+
+    return [
+      for (final seg in coalesced)
+        DynamicRoadSegment(
+          points: List<LatLng>.unmodifiable(seg.points),
+          roadName: seg.roadName,
+          regionLabel: seg.regionLabel,
+        ),
+    ];
+  }
+
+  static List<_MutableRoadSeg> _splitLongSegmentByRegion(
+    List<LatLng> pts,
+    String roadName,
+  ) {
+    final chunks = <_MutableRoadSeg>[];
+    var currentPts = <LatLng>[pts.first];
+    var currentRegion = regionLabelFor(pts.first);
+    double currentKm = 0.0;
+
+    for (int i = 1; i < pts.length; i++) {
+      final prev = pts[i - 1];
+      final next = pts[i];
+      currentPts.add(next);
+      currentKm += haversineDistanceKm(prev, next);
+
+      if (currentKm >= 8.0 && i < pts.length - 1) {
+        final nextRegion = regionLabelFor(next);
+        if (nextRegion != currentRegion) {
+          chunks.add(
+            _MutableRoadSeg(
+              points: currentPts,
+              roadName: roadName,
+              regionLabel: currentRegion,
+              km: currentKm,
+            ),
+          );
+          currentPts = <LatLng>[next];
+          currentRegion = nextRegion;
+          currentKm = 0.0;
+        }
+      }
+    }
+
+    if (currentPts.length >= 2) {
+      chunks.add(
+        _MutableRoadSeg(
+          points: currentPts,
+          roadName: roadName,
+          regionLabel: currentRegion,
+          km: currentKm,
+        ),
+      );
+    } else if (chunks.isNotEmpty) {
+      chunks.last.appendPoints(currentPts);
+    }
+
+    return chunks;
+  }
+
+  static List<DynamicRoadSegment> _slicePolylineByRegion({
+    required List<LatLng> fullPolyline,
+    required double totalRouteKm,
+    required String fallbackRoadName,
+  }) {
+    final int targetCount = totalRouteKm < 12.0
+        ? 4
+        : (totalRouteKm < 80.0 ? 8 : (totalRouteKm < 250.0 ? 12 : 16));
+    final splits = <int>[0];
+    for (int k = 1; k < targetCount; k++) {
+      final idx = ((fullPolyline.length - 1) * k / targetCount).round();
+      if (idx > splits.last && idx < fullPolyline.length - 1) {
+        splits.add(idx);
+      }
+    }
+    splits.add(fullPolyline.length - 1);
+
+    final out = <DynamicRoadSegment>[];
+    for (int i = 1; i < splits.length; i++) {
+      final segPts = fullPolyline.sublist(splits[i - 1], splits[i] + 1);
+      final mid = segPts[segPts.length ~/ 2];
+      final region = regionLabelFor(mid);
+      out.add(
+        DynamicRoadSegment(
+          points: List<LatLng>.unmodifiable(segPts),
+          roadName: fallbackRoadName,
+          regionLabel: region,
+        ),
+      );
+    }
+    return out;
+  }
 }
 
 class JavaCorridorPlan {
@@ -1608,6 +2190,63 @@ class JavaCorridorPlan {
 
   final String label;
   final List<LatLng> viaPoints;
+}
+
+class RawNamedSegment {
+  const RawNamedSegment({
+    required this.points,
+    required this.roadName,
+  });
+
+  final List<LatLng> points;
+  final String roadName;
+}
+
+class _MutableRoadSeg {
+  _MutableRoadSeg({
+    required this.points,
+    required this.roadName,
+    required this.regionLabel,
+    required this.km,
+  });
+
+  final List<LatLng> points;
+  String roadName;
+  String regionLabel;
+  double km;
+
+  void appendPoints(List<LatLng> more) {
+    for (final pt in more) {
+      if (points.isEmpty ||
+          (points.last.latitude - pt.latitude).abs() > 1e-6 ||
+          (points.last.longitude - pt.longitude).abs() > 1e-6) {
+        points.add(pt);
+      }
+    }
+    km = RoadNetworkMap.computePolylineKm(points);
+  }
+
+  void prependPoints(List<LatLng> before) {
+    final combined = <LatLng>[];
+    for (final pt in before) {
+      if (combined.isEmpty ||
+          (combined.last.latitude - pt.latitude).abs() > 1e-6 ||
+          (combined.last.longitude - pt.longitude).abs() > 1e-6) {
+        combined.add(pt);
+      }
+    }
+    for (final pt in points) {
+      if (combined.isEmpty ||
+          (combined.last.latitude - pt.latitude).abs() > 1e-6 ||
+          (combined.last.longitude - pt.longitude).abs() > 1e-6) {
+        combined.add(pt);
+      }
+    }
+    points
+      ..clear()
+      ..addAll(combined);
+    km = RoadNetworkMap.computePolylineKm(points);
+  }
 }
 
 class _ParsedOsrmBatch {

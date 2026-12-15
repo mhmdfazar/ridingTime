@@ -2,6 +2,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../controllers/navigation_controller.dart';
 import '../../core/theme/app_theme.dart';
+import '../../models/astar_result.dart';
+import '../../models/road_network.dart';
+import '../../services/osrm_route_service.dart';
 import '../common/glow_button.dart';
 import 'route_analysis_section.dart';
 
@@ -96,16 +99,26 @@ class AStarExplanationSheetBody extends StatelessWidget {
             'Goal State Aktif';
 
         final optimalSet = (result?.nodePath ?? const <String>[]).toSet();
-        final optimalNames = [
-          for (final id in result?.nodePath ?? const <String>[])
-            map.nodeById(id)?.label ?? id,
-        ];
-        final steps = result?.steps ?? const [];
-        final nonOptimalExplored = [
-          for (final step in steps)
-            if (!optimalSet.contains(step.currentNodeId))
-              step.nodeLabel ?? step.currentNodeId,
-        ];
+        final steps = result?.steps ?? const <AStarStep>[];
+        final optimalRoadEntries = _extractOrderedRoadEntries(
+          map: map,
+          edgeIds: result?.edgePath ?? const <String>[],
+        );
+        final alternativeCorridors = (result?.routeCandidates ?? const [])
+            .where((c) => !c.isPrimaryOptimal && c.edgePath.isNotEmpty)
+            .toList(growable: false);
+        final evaluatedRegions = <String>{};
+        for (final step in steps) {
+          final reg = _resolveStepRegion(map, step);
+          if (reg.isNotEmpty) {
+            evaluatedRegions.add(reg.split(',').first.trim());
+          }
+        }
+        final nonOptimalExplored = _extractUniqueNonOptimalRoads(
+          map: map,
+          steps: steps,
+          optimalSet: optimalSet,
+        );
 
         final directHaversineKm = (originNode != null && goalNode != null)
             ? map.haversineKm(originNode.position, goalNode.position)
@@ -341,10 +354,10 @@ class AStarExplanationSheetBody extends StatelessWidget {
                   ),
                   const SizedBox(height: 12),
 
-                  // 4. Perbandingan Node Dieksplorasi vs Jalur Optimal Aktif
+                  // 4. Rincian Lengkap Nama Jalan & Wilayah (Seluruh Daerah Pulau Jawa)
                   _InfoSectionCard(
                     icon: Icons.alt_route_rounded,
-                    title: '4. Eksplorasi Node vs Jalur Optimal Aktif',
+                    title: '4. Daftar Nama Jalan & Wilayah yang Dilalui',
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -352,24 +365,24 @@ class AStarExplanationSheetBody extends StatelessWidget {
                           children: [
                             Expanded(
                               child: _MiniCompareTile(
-                                label: 'Node Dicek',
-                                value: '${steps.length} wilayah',
+                                label: 'Jalur Dicek',
+                                value: '${steps.length} ruas',
                                 color: colorScheme.secondary,
                               ),
                             ),
                             const SizedBox(width: 8),
                             Expanded(
                               child: _MiniCompareTile(
-                                label: 'Jalur Optimal',
-                                value: '${optimalNames.length} simpul',
+                                label: 'Ruas Optimal',
+                                value: '${optimalRoadEntries.length} jalan',
                                 color: palette.statusSuccess,
                               ),
                             ),
                             const SizedBox(width: 8),
                             Expanded(
                               child: _MiniCompareTile(
-                                label: 'Jarak Haversine',
-                                value: '${directHaversineKm.toStringAsFixed(1)} km',
+                                label: 'Daerah Dilalui',
+                                value: '${evaluatedRegions.length} kota',
                                 color: colorScheme.primary,
                               ),
                             ),
@@ -377,13 +390,13 @@ class AStarExplanationSheetBody extends StatelessWidget {
                         ),
                         const SizedBox(height: 10),
                         Text(
-                          'Jalur Optimal Terpilih (${result?.metrics.totalDistanceKm.toStringAsFixed(2) ?? "0.00"} km · ~${(result?.metrics.estimatedMinutes ?? 0).round()} mnt):',
+                          'Rangkaian Jalan Optimal (${result?.metrics.totalDistanceKm.toStringAsFixed(2) ?? "0.00"} km · h=${directHaversineKm.toStringAsFixed(1)} km):',
                           style: theme.textTheme.labelLarge?.copyWith(
                             fontSize: 12,
                             color: palette.statusSuccess,
                           ),
                         ),
-                        const SizedBox(height: 4),
+                        const SizedBox(height: 6),
                         Container(
                           width: double.infinity,
                           padding: const EdgeInsets.all(10),
@@ -398,21 +411,52 @@ class AStarExplanationSheetBody extends StatelessWidget {
                               ),
                             ),
                           ),
-                          child: Text(
-                            optimalNames.isEmpty
-                                ? 'Belum ada rute aktif.'
-                                : optimalNames.join(' → '),
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: palette.textPrimary,
-                              fontWeight: FontWeight.w700,
-                              height: 1.45,
-                            ),
-                          ),
+                          child: optimalRoadEntries.isEmpty
+                              ? Text(
+                                  'Belum ada rute aktif.',
+                                  style: theme.textTheme.bodySmall,
+                                )
+                              : Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    for (int i = 0;
+                                        i < optimalRoadEntries.length;
+                                        i++) ...[
+                                      _RoadChainItem(
+                                        index: i + 1,
+                                        entry: optimalRoadEntries[i],
+                                        accentColor: palette.statusSuccess,
+                                      ),
+                                      if (i < optimalRoadEntries.length - 1)
+                                        const SizedBox(height: 5),
+                                    ],
+                                  ],
+                                ),
                         ),
-                        if (nonOptimalExplored.isNotEmpty) ...[
+                        if (alternativeCorridors.isNotEmpty) ...[
                           const SizedBox(height: 10),
                           Text(
-                            'Wilayah yang Dicek (Closed List) tetapi Tidak Dipilih karena f(n) Lebih Besar:',
+                            'Nama Jalan pada Koridor Alternatif yang Turut Dicek:',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              color: palette.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          for (final alt in alternativeCorridors) ...[
+                            _AlternativeCorridorRoadsBox(
+                              candidate: alt,
+                              roads: _extractOrderedRoadEntries(
+                                map: map,
+                                edgeIds: alt.edgePath,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                          ],
+                        ] else if (nonOptimalExplored.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          Text(
+                            'Ruas Lain yang Dicek (Closed List) namun f(n) Lebih Besar:',
                             style: theme.textTheme.bodySmall?.copyWith(
                               fontWeight: FontWeight.w700,
                             ),
@@ -422,7 +466,7 @@ class AStarExplanationSheetBody extends StatelessWidget {
                             spacing: 6,
                             runSpacing: 6,
                             children: [
-                              for (final name in nonOptimalExplored.take(12))
+                              for (final item in nonOptimalExplored.take(24))
                                 Container(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 8,
@@ -436,7 +480,7 @@ class AStarExplanationSheetBody extends StatelessWidget {
                                     ),
                                   ),
                                   child: Text(
-                                    name,
+                                    item,
                                     style: theme.textTheme.bodySmall?.copyWith(
                                       fontSize: 10.5,
                                     ),
@@ -450,36 +494,12 @@ class AStarExplanationSheetBody extends StatelessWidget {
                   ),
                   const SizedBox(height: 12),
 
-                  // 5. Tabel Langkah-demi-Langkah Penelusuran A* Dinamis
-                  _InfoSectionCard(
-                    icon: Icons.table_rows_rounded,
-                    title:
-                        '5. Langkah Penelusuran A* (${steps.length} Evaluasi)',
-                    child: steps.isEmpty
-                        ? Text(
-                            'Pilih Goal State di peta untuk melihat urutan evaluasi langkah demi langkah.',
-                            style: theme.textTheme.bodySmall,
-                          )
-                        : Column(
-                            children: [
-                              for (int i = 0; i < steps.length; i++)
-                                _StepTraceRow(
-                                  stepNumber: i + 1,
-                                  label:
-                                      steps[i].nodeLabel ??
-                                      steps[i].currentNodeId,
-                                  roadName: steps[i].roadName,
-                                  gScore: steps[i].gScore,
-                                  hScore: steps[i].hScore,
-                                  fScore: steps[i].fScore,
-                                  isStart: i == 0,
-                                  isGoal: steps[i].currentNodeId == goalId,
-                                  isOnOptimalPath: optimalSet.contains(
-                                    steps[i].currentNodeId,
-                                  ),
-                                ),
-                            ],
-                          ),
+                  // 5. Tabel Langkah-demi-Langkah Penelusuran A* Dinamis (Filter Semua / Optimal / Dicek)
+                  _StepTraceSection(
+                    map: map,
+                    steps: steps,
+                    goalId: goalId,
+                    optimalSet: optimalSet,
                   ),
                   const SizedBox(height: 16),
 
@@ -507,6 +527,348 @@ class AStarExplanationSheetBody extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+
+  static String _resolveStepRegion(RoadNetworkMap map, AStarStep step) {
+    final direct = step.regionLabel?.trim();
+    if (direct != null &&
+        direct.isNotEmpty &&
+        !direct.startsWith('Pulau Jawa ·')) {
+      return direct;
+    }
+    final node = map.nodeById(step.currentNodeId);
+    if (node != null) {
+      return OsrmRouteService.regionLabelFor(node.position);
+    }
+    return direct ?? '';
+  }
+
+  static List<_OrderedRoadEntry> _extractOrderedRoadEntries({
+    required RoadNetworkMap map,
+    required List<String> edgeIds,
+  }) {
+    final entries = <_OrderedRoadEntry>[];
+    for (final id in edgeIds) {
+      final edge = map.edgeById(id);
+      if (edge == null) continue;
+      final cleanRoad = edge.roadName.trim().isEmpty
+          ? 'Jalan Raya'
+          : edge.roadName.trim();
+      final region = OsrmRouteService.regionLabelFor(edge.midpoint);
+      if (entries.isNotEmpty &&
+          entries.last.roadName.toLowerCase() == cleanRoad.toLowerCase() &&
+          entries.last.regionLabel == region) {
+        final prev = entries.removeLast();
+        entries.add(
+          _OrderedRoadEntry(
+            roadName: prev.roadName,
+            regionLabel: prev.regionLabel,
+            distanceKm: prev.distanceKm + edge.distanceKm,
+          ),
+        );
+      } else {
+        entries.add(
+          _OrderedRoadEntry(
+            roadName: cleanRoad,
+            regionLabel: region,
+            distanceKm: edge.distanceKm,
+          ),
+        );
+      }
+    }
+    return entries;
+  }
+
+  static List<String> _extractUniqueNonOptimalRoads({
+    required RoadNetworkMap map,
+    required List<AStarStep> steps,
+    required Set<String> optimalSet,
+  }) {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final step in steps) {
+      if (optimalSet.contains(step.currentNodeId)) continue;
+      final road = (step.roadName?.trim().isNotEmpty ?? false)
+          ? step.roadName!.trim()
+          : (step.nodeLabel ?? step.currentNodeId);
+      final reg = _resolveStepRegion(map, step);
+      final shortReg = reg.isNotEmpty ? reg.split(',').first.trim() : '';
+      final display = shortReg.isNotEmpty ? '$road ($shortReg)' : road;
+      if (seen.add(display.toLowerCase())) {
+        out.add(display);
+      }
+    }
+    return out;
+  }
+}
+
+class _OrderedRoadEntry {
+  const _OrderedRoadEntry({
+    required this.roadName,
+    required this.regionLabel,
+    required this.distanceKm,
+  });
+
+  final String roadName;
+  final String regionLabel;
+  final double distanceKm;
+}
+
+class _RoadChainItem extends StatelessWidget {
+  const _RoadChainItem({
+    required this.index,
+    required this.entry,
+    required this.accentColor,
+  });
+
+  final int index;
+  final _OrderedRoadEntry entry;
+  final Color accentColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: 20,
+          height: 20,
+          alignment: Alignment.center,
+          margin: const EdgeInsets.only(top: 1),
+          decoration: BoxDecoration(
+            color: accentColor.withValues(alpha: 0.16),
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Text(
+            '$index',
+            style: TextStyle(
+              fontSize: 9.8,
+              fontWeight: FontWeight.w800,
+              color: accentColor,
+            ),
+          ),
+        ),
+        const SizedBox(width: 7),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                entry.roadName,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: palette.textPrimary,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 11.4,
+                  height: 1.28,
+                ),
+              ),
+              Text(
+                '${entry.regionLabel} · ${entry.distanceKm.toStringAsFixed(1)} km',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: palette.textSecondary,
+                  fontSize: 10.2,
+                  height: 1.25,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _AlternativeCorridorRoadsBox extends StatelessWidget {
+  const _AlternativeCorridorRoadsBox({
+    required this.candidate,
+    required this.roads,
+  });
+
+  final RouteAlternativeCandidate candidate;
+  final List<_OrderedRoadEntry> roads;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.palette;
+    final theme = Theme.of(context);
+    final summaryLine = roads.isEmpty
+        ? 'Tidak ada rincian ruas.'
+        : roads
+              .map(
+                (r) => '${r.roadName} (${r.regionLabel.split(',').first.trim()})',
+              )
+              .join(' → ');
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(9),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: palette.cardBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  candidate.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    fontSize: 11.4,
+                    color: palette.textPrimary,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '${candidate.totalDistanceKm.toStringAsFixed(1)} km',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  fontSize: 10.4,
+                  fontWeight: FontWeight.w700,
+                  color: palette.textSecondary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            summaryLine,
+            style: theme.textTheme.bodySmall?.copyWith(
+              fontSize: 10.6,
+              color: palette.textSecondary,
+              height: 1.38,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+enum _StepFilterMode { all, optimal, checkedOnly }
+
+class _StepTraceSection extends StatefulWidget {
+  const _StepTraceSection({
+    required this.map,
+    required this.steps,
+    required this.goalId,
+    required this.optimalSet,
+  });
+
+  final RoadNetworkMap map;
+  final List<AStarStep> steps;
+  final String goalId;
+  final Set<String> optimalSet;
+
+  @override
+  State<_StepTraceSection> createState() => _StepTraceSectionState();
+}
+
+class _StepTraceSectionState extends State<_StepTraceSection> {
+  _StepFilterMode _filter = _StepFilterMode.all;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final steps = widget.steps;
+    final optimalSet = widget.optimalSet;
+
+    int optimalCount = 0;
+    int checkedOnlyCount = 0;
+    for (int i = 0; i < steps.length; i++) {
+      final isOpt =
+          i == 0 ||
+          steps[i].currentNodeId == widget.goalId ||
+          optimalSet.contains(steps[i].currentNodeId);
+      if (isOpt) {
+        optimalCount++;
+      } else {
+        checkedOnlyCount++;
+      }
+    }
+
+    final indexedSteps = <(int stepNo, AStarStep step)>[];
+    for (int i = 0; i < steps.length; i++) {
+      final s = steps[i];
+      final isOpt =
+          i == 0 ||
+          s.currentNodeId == widget.goalId ||
+          optimalSet.contains(s.currentNodeId);
+      if (_filter == _StepFilterMode.optimal && !isOpt) continue;
+      if (_filter == _StepFilterMode.checkedOnly && isOpt) continue;
+      indexedSteps.add((i + 1, s));
+    }
+
+    return _InfoSectionCard(
+      icon: Icons.table_rows_rounded,
+      title: '5. Langkah Penelusuran A* (${steps.length} Evaluasi)',
+      child: steps.isEmpty
+          ? Text(
+              'Pilih Goal State di peta untuk melihat urutan evaluasi langkah demi langkah.',
+              style: theme.textTheme.bodySmall,
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    _QuickPresetChip(
+                      label: 'Semua (${steps.length})',
+                      active: _filter == _StepFilterMode.all,
+                      onTap: () =>
+                          setState(() => _filter = _StepFilterMode.all),
+                    ),
+                    _QuickPresetChip(
+                      label: 'Jalur Optimal ($optimalCount)',
+                      active: _filter == _StepFilterMode.optimal,
+                      onTap: () =>
+                          setState(() => _filter = _StepFilterMode.optimal),
+                    ),
+                    _QuickPresetChip(
+                      label: 'Alternatif Dicek ($checkedOnlyCount)',
+                      active: _filter == _StepFilterMode.checkedOnly,
+                      onTap: () =>
+                          setState(() => _filter = _StepFilterMode.checkedOnly),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (indexedSteps.isEmpty)
+                  Text(
+                    'Tidak ada langkah pada filter ini.',
+                    style: theme.textTheme.bodySmall,
+                  )
+                else
+                  for (final item in indexedSteps)
+                    _StepTraceRow(
+                      stepNumber: item.$1,
+                      label: item.$2.nodeLabel ?? item.$2.currentNodeId,
+                      roadName: item.$2.roadName,
+                      regionLabel: AStarExplanationSheetBody._resolveStepRegion(
+                        widget.map,
+                        item.$2,
+                      ),
+                      corridorLabel: item.$2.corridorLabel,
+                      gScore: item.$2.gScore,
+                      hScore: item.$2.hScore,
+                      fScore: item.$2.fScore,
+                      isStart: item.$1 == 1,
+                      isGoal: item.$2.currentNodeId == widget.goalId,
+                      isOnOptimalPath: optimalSet.contains(
+                        item.$2.currentNodeId,
+                      ),
+                    ),
+              ],
+            ),
     );
   }
 }
@@ -686,6 +1048,8 @@ class _StepTraceRow extends StatelessWidget {
     required this.stepNumber,
     required this.label,
     required this.roadName,
+    required this.regionLabel,
+    required this.corridorLabel,
     required this.gScore,
     required this.hScore,
     required this.fScore,
@@ -697,6 +1061,8 @@ class _StepTraceRow extends StatelessWidget {
   final int stepNumber;
   final String label;
   final String? roadName;
+  final String regionLabel;
+  final String? corridorLabel;
   final double gScore;
   final double hScore;
   final double fScore;
@@ -720,6 +1086,16 @@ class _StepTraceRow extends StatelessWidget {
         : isStart
         ? colorScheme.primary
         : palette.textMuted;
+
+    final cleanRoad = roadName?.trim() ?? '';
+    final showViaRoad =
+        cleanRoad.isNotEmpty &&
+        cleanRoad.toLowerCase() != label.trim().toLowerCase();
+    final subParts = <String>[
+      if (regionLabel.isNotEmpty) regionLabel,
+      if (showViaRoad) 'via $cleanRoad',
+    ];
+    final subtitleText = subParts.join(' · ');
 
     return Container(
       margin: const EdgeInsets.only(bottom: 7),
@@ -764,19 +1140,31 @@ class _StepTraceRow extends StatelessWidget {
                   children: [
                     Text(
                       label,
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.titleSmall?.copyWith(
                         fontSize: 12.2,
                       ),
                     ),
-                    if (roadName != null && roadName!.isNotEmpty)
+                    if (subtitleText.isNotEmpty)
                       Text(
-                        'via $roadName',
+                        subtitleText,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          fontSize: 10.4,
+                          color: palette.textSecondary,
+                        ),
+                      ),
+                    if (corridorLabel != null && corridorLabel!.isNotEmpty)
+                      Text(
+                        corridorLabel!,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                          fontSize: 10.2,
+                          fontSize: 9.8,
+                          fontWeight: FontWeight.w700,
+                          color: colorScheme.primary,
                         ),
                       ),
                   ],

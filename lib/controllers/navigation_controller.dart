@@ -77,6 +77,8 @@ class NavigationController extends ChangeNotifier {
 
   DynamicAStarGraph? _cachedDynamicGraph;
   String? _cachedGraphKey;
+  final Map<String, Set<String>> _scopedCorridorEdgeIdsByPair =
+      <String, Set<String>>{};
 
   late RoadNetworkMap _map;
   late String _initialOriginNodeId;
@@ -508,6 +510,7 @@ class NavigationController extends ChangeNotifier {
     _activeResult = null;
     _cachedDynamicGraph = null;
     _cachedGraphKey = null;
+    _scopedCorridorEdgeIdsByPair.clear();
     _phase = RidePhase.idle;
     searchProgress.value = 0.0;
     rideProgress.value = 0.0;
@@ -1830,7 +1833,7 @@ class NavigationController extends ChangeNotifier {
                   : 'Titik Peta (${tapPos.latitude.toStringAsFixed(3)}, ${tapPos.longitude.toStringAsFixed(3)})',
               district: tapOffRoad.isOffRoad
                   ? 'Area Tanpa Jalur Motor'
-                  : 'Pulau Jawa · Titik Pilihan Peta',
+                  : OsrmRouteService.regionLabelFor(tapPos),
               nodeId:
                   'n_pick_${(tapPos.latitude * 10000).round().abs()}_${(tapPos.longitude * 10000).round().abs()}',
               position: tapPos,
@@ -1915,7 +1918,7 @@ class NavigationController extends ChangeNotifier {
           : 'Lokasi (${tapPos.latitude.toStringAsFixed(3)}, ${tapPos.longitude.toStringAsFixed(3)})',
       district: tapOffRoad.isOffRoad
           ? 'Area Tanpa Jalur Motor'
-          : 'Pulau Jawa · Titik Peta',
+          : OsrmRouteService.regionLabelFor(tapPos),
       nodeId: freeNodeId,
       position: tapPos,
       category: WaypointCategory.custom,
@@ -2026,13 +2029,25 @@ class NavigationController extends ChangeNotifier {
 
     // Jika rute sudah punya segmen OSRM/OSM asli yang menghubungkan origin -> target,
     // prioritaskan evaluasi hanya di atas ruas asli agar tidak melenceng keluar jalur.
+    final scopedPairEdges =
+        _scopedCorridorEdgeIdsByPair['$_riderOriginNodeId->${target.nodeId}'];
     AStarResult result = _pathfinder.findPath(
       map: _map,
       originNodeId: _riderOriginNodeId,
       destinationNodeId: target.nodeId,
       allowJalanTikus: _isJalanTikusMode,
       excludeUnsnappedApprox: true,
+      allowedEdgeIds: scopedPairEdges,
     );
+    if (!result.found && scopedPairEdges != null) {
+      result = _pathfinder.findPath(
+        map: _map,
+        originNodeId: _riderOriginNodeId,
+        destinationNodeId: target.nodeId,
+        allowJalanTikus: _isJalanTikusMode,
+        excludeUnsnappedApprox: true,
+      );
+    }
     if (!result.found) {
       result = _pathfinder.findPath(
         map: _map,
@@ -2349,23 +2364,23 @@ class NavigationController extends ChangeNotifier {
     final primaryDuration = firstPath.durationSeconds > 0
         ? firstPath.durationSeconds
         : (firstPath.distanceKm / 48.0 * 3600.0);
+    final builtEdgeIds = <String>{};
 
     for (int rIdx = 0; rIdx < fetchRes.paths.length; rIdx++) {
       final path = fetchRes.paths[rIdx];
       if (!SerangGeoBounds.isValidJavaPolyline(path.points)) continue;
 
-      final pts = path.points;
-      final segmentCount = pts.length >= 24
-          ? 6
-          : (pts.length >= 12 ? 4 : (pts.length >= 5 ? 3 : 2));
-      final splits = <int>[0];
-      for (int k = 1; k < segmentCount; k++) {
-        final idx = ((pts.length - 1) * k / segmentCount).round();
-        if (idx > splits.last && idx < pts.length - 1) {
-          splits.add(idx);
-        }
-      }
-      splits.add(pts.length - 1);
+      final segments = path.roadSegments.isNotEmpty
+          ? path.roadSegments
+          : <DynamicRoadSegment>[
+              DynamicRoadSegment(
+                points: path.points,
+                roadName: path.roadName,
+                regionLabel: OsrmRouteService.regionLabelFor(
+                  path.points[path.points.length ~/ 2],
+                ),
+              ),
+            ];
 
       // Gunakan bobot murni (1.0) untuk semua koridor arteri utama agar perbandingan
       // pergi-pulang 100% simetris dan A* selalu memilih rute terpendek & paling masuk akal.
@@ -2380,45 +2395,45 @@ class NavigationController extends ChangeNotifier {
                 : 1.0);
 
       String prevId = effectiveOriginId;
-      for (int s = 1; s < splits.length; s++) {
-        final segPts = pts.sublist(splits[s - 1], splits[s] + 1);
-        final isLast = s == splits.length - 1;
+      for (int s = 0; s < segments.length; s++) {
+        final seg = segments[s];
+        if (seg.points.length < 2) continue;
+        final isLast = s == segments.length - 1;
         final nextId = isLast
             ? effectiveTargetId
             : 'n_osrm_mid_${effectiveOriginId}_${effectiveTargetId}_${rIdx}_$s';
-        final stepRoadName =
-            path.stepRoadNames.isNotEmpty
-                ? path.stepRoadNames[(s - 1) % path.stepRoadNames.length]
-                : path.roadName;
+        final edgeId =
+            'e_osrm_dyn_${effectiveOriginId}_${effectiveTargetId}_${rIdx}_$s';
         if (!isLast) {
           extraNodes.add(
             RoadNode(
               id: nextId,
-              position: segPts.last,
+              position: seg.points.last,
               label: path.isJalanTikus
-                  ? 'Pintas Motor $s ($stepRoadName)'
-                  : 'Ruas $stepRoadName',
-              district: path.corridorLabel ?? 'Pulau Jawa · Jalan Nyata',
+                  ? 'Pintas Motor · ${seg.roadName}'
+                  : seg.roadName,
+              district: seg.regionLabel,
             ),
           );
         }
         extraEdges.add(
           RoadEdge(
-            id: 'e_osrm_dyn_${effectiveOriginId}_${effectiveTargetId}_${rIdx}_$s',
+            id: edgeId,
             fromNodeId: prevId,
             toNodeId: nextId,
             roadClass: path.isJalanTikus
                 ? RoadClass.alley
                 : (rIdx == 0 ? RoadClass.arterial : RoadClass.avenue),
             traffic: RoadTraffic.lancar,
-            geometry: segPts,
-            roadName: stepRoadName,
+            geometry: seg.points,
+            roadName: seg.roadName,
             isOsrmSnapped: true,
             isMotorcycleShortcut: path.isJalanTikus,
             arterialCostFactor: arterialWeight,
             corridorLabel: path.corridorLabel,
           ),
         );
+        builtEdgeIds.add(edgeId);
         prevId = nextId;
       }
     }
@@ -2427,26 +2442,57 @@ class NavigationController extends ChangeNotifier {
       return;
     }
 
+    final staleNodePrefix =
+        'n_osrm_mid_${effectiveOriginId}_${effectiveTargetId}_';
+    final staleEdgePrefix =
+        'e_osrm_dyn_${effectiveOriginId}_${effectiveTargetId}_';
     _map = _map.withAppendedGraph(
       extraNodes: extraNodes,
       extraEdges: extraEdges,
+      removeNodePrefixes: [staleNodePrefix],
+      removeEdgePrefixes: [staleEdgePrefix],
     );
     _cachedDynamicGraph = null;
     _cachedGraphKey = null;
+
+    final bool useCorridorScope =
+        builtEdgeIds.isNotEmpty &&
+        _shouldUseCorridorScope(fromNode.position, toNode.position);
+    if (useCorridorScope) {
+      if (_scopedCorridorEdgeIdsByPair.length >= 24) {
+        _scopedCorridorEdgeIdsByPair.remove(
+          _scopedCorridorEdgeIdsByPair.keys.first,
+        );
+      }
+      _scopedCorridorEdgeIdsByPair['$effectiveOriginId->$effectiveTargetId'] =
+          Set<String>.unmodifiable(builtEdgeIds);
+    }
 
     if (_selectedWaypoint != null &&
         (_phase == RidePhase.searchingPath ||
             _phase == RidePhase.routeReady ||
             _phase == RidePhase.idle)) {
-      // Jalankan A* HANYA di atas ruas jalan nyata (`excludeUnsnappedApprox: true`)
-      // sehingga A* tidak pernah memilih garis lurus perkiraan yang keluar jalur!
+      // Untuk rute lintas kota/provinsi Pulau Jawa, fokuskan evaluasi A* pada seluruh
+      // koridor jalan raya nyata (Optimal + Alternatif) lintas daerah agar "Jalur yang Dicek"
+      // menampilkan nama jalan asli dari Banten, Jakarta, Bogor, Bandung, Sumedang, Pantura,
+      // Jateng, DIY, hingga Jatim — bukan 500 simpang lokal Serang/Anyer yang tidak relevan.
       AStarResult snappedRes = _pathfinder.findPath(
         map: _map,
         originNodeId: effectiveOriginId,
         destinationNodeId: effectiveTargetId,
         allowJalanTikus: _isJalanTikusMode,
         excludeUnsnappedApprox: true,
+        allowedEdgeIds: useCorridorScope ? builtEdgeIds : null,
       );
+      if (!snappedRes.found && useCorridorScope) {
+        snappedRes = _pathfinder.findPath(
+          map: _map,
+          originNodeId: effectiveOriginId,
+          destinationNodeId: effectiveTargetId,
+          allowJalanTikus: _isJalanTikusMode,
+          excludeUnsnappedApprox: true,
+        );
+      }
       if (!snappedRes.found) {
         snappedRes = _pathfinder.findPath(
           map: _map,
@@ -2502,6 +2548,19 @@ class NavigationController extends ChangeNotifier {
       _cameraFocusNonce++;
     }
     notifyListeners();
+  }
+
+  /// Menentukan apakah rute merupakan perjalanan antarkota/lintas wilayah Pulau Jawa
+  /// (di luar jaringan lokal Kota & Kab. Serang) sehingga evaluasi A* difokuskan pada
+  /// graf koridor jalan raya nyata lintas provinsi (Optimal + Alternatif).
+  static bool _shouldUseCorridorScope(LatLng from, LatLng to) {
+    if (haversineDistanceKm(from, to) >= 18.0) return true;
+    bool outsideSerang(LatLng p) =>
+        p.latitude < -6.32 ||
+        p.latitude > -5.92 ||
+        p.longitude < 105.82 ||
+        p.longitude > 106.42;
+    return outsideSerang(from) || outsideSerang(to);
   }
 
   /// Memeriksa kecocokan ujung geometri cache dengan posisi simpul graf saat ini
