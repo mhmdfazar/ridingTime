@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
@@ -67,6 +68,8 @@ class DynamicOsrmFetchResult {
     required this.destinationOffRoadMeters,
     this.snappedOrigin,
     this.snappedDestination,
+    this.canReachViaJalanTikus = false,
+    this.jalanTikusGapMeters = double.infinity,
   });
 
   static const DynamicOsrmFetchResult empty = DynamicOsrmFetchResult(
@@ -82,6 +85,8 @@ class DynamicOsrmFetchResult {
   final double destinationOffRoadMeters;
   final LatLng? snappedOrigin;
   final LatLng? snappedDestination;
+  final bool canReachViaJalanTikus;
+  final double jalanTikusGapMeters;
 }
 
 /// Layanan penyelarasan geometri jalan raya **NON-TOL** melalui OSRM Public API
@@ -99,9 +104,8 @@ class OsrmRouteService {
     this.enabled = true,
   });
 
-  /// Versi v6 membersihkan cache lama agar seluruh ruas menggunakan koordinat
-  /// teraudit & non-tol terbaru.
-  static const String _cacheStorageKey = 'serang_osrm_edge_geometry_cache_v6';
+  /// Versi v7 membersihkan cache lama agar seluruh ruas & konektor bebas garis lurus.
+  static const String _cacheStorageKey = 'serang_osrm_edge_geometry_cache_v7';
 
   final http.Client? client;
   final bool enabled;
@@ -410,7 +414,7 @@ class OsrmRouteService {
         to: to,
         corridorLabel: 'Jalur Motor / Jalan Tikus',
         useHighways: 0.15,
-        useTrails: 0.45,
+        useTrails: 0.90,
         shortest: true,
         alternates: 0,
         isJalanTikus: true,
@@ -477,6 +481,45 @@ class OsrmRouteService {
       }
     }
 
+    bool canReachViaJalanTikus = false;
+    double jalanTikusGapMeters = double.infinity;
+    final needsAlleyProbe =
+        !includeJalanTikus &&
+        straightKm <= 80.0 &&
+        (uniquePaths.isEmpty || bestDestSnapM > 28.0 || bestOriginSnapM > 28.0);
+    if (needsAlleyProbe) {
+      final probeBatch = await _fetchValhallaMotorcycle(
+        from: from,
+        to: to,
+        corridorLabel: 'Probe Jalan Tikus',
+        useHighways: 0.10,
+        useTrails: 0.90,
+        shortest: true,
+        alternates: 0,
+        isJalanTikus: true,
+        timeout: const Duration(seconds: 5),
+      );
+      if (probeBatch.paths.isNotEmpty) {
+        final bestProbe = probeBatch.paths.firstWhere(
+          (p) => !p.usesTollRoad,
+          orElse: () => probeBatch.paths.first,
+        );
+        final probeMaxGap = math.max(
+          bestProbe.originSnapDistanceMeters,
+          bestProbe.destinationSnapDistanceMeters,
+        );
+        final mainMaxGap = uniquePaths.isEmpty
+            ? double.infinity
+            : math.max(bestOriginSnapM, bestDestSnapM);
+        if (!bestProbe.usesTollRoad &&
+            ((uniquePaths.isEmpty && probeMaxGap <= 85.0) ||
+                (probeMaxGap <= 55.0 && probeMaxGap + 20.0 < mainMaxGap))) {
+          canReachViaJalanTikus = true;
+          jalanTikusGapMeters = probeMaxGap;
+        }
+      }
+    }
+
     final result = DynamicOsrmFetchResult(
       paths: List<DynamicOsrmPath>.unmodifiable(uniquePaths.take(3)),
       noRouteFound: uniquePaths.isEmpty && noRouteDetected,
@@ -484,6 +527,8 @@ class OsrmRouteService {
       destinationOffRoadMeters: bestDestSnapM,
       snappedOrigin: snappedOrigin,
       snappedDestination: snappedDestination,
+      canReachViaJalanTikus: canReachViaJalanTikus,
+      jalanTikusGapMeters: jalanTikusGapMeters,
     );
     if (result.paths.isNotEmpty) {
       if (_dynamicCache.length >= 60) {
@@ -875,12 +920,14 @@ class OsrmRouteService {
         }
         if (!valid || pts.length < 2) continue;
 
-        final originGapM = haversineDistanceKm(from, pts.first) * 1000.0;
-        final destGapM = haversineDistanceKm(to, pts.last) * 1000.0;
-        if (originGapM <= 160.0 && originGapM > 2.0) {
+        final snappedStartPt = pts.first;
+        final snappedEndPt = pts.last;
+        final originGapM = haversineDistanceKm(from, snappedStartPt) * 1000.0;
+        final destGapM = haversineDistanceKm(to, snappedEndPt) * 1000.0;
+        if (originGapM <= 28.0 && originGapM > 2.0) {
           pts.insert(0, from);
         }
-        if (destGapM <= 160.0 && destGapM > 2.0) {
+        if (destGapM <= 28.0 && destGapM > 2.0) {
           pts.add(to);
         }
         if (!SerangGeoBounds.isValidJavaPolyline(pts)) continue;
@@ -922,8 +969,8 @@ class OsrmRouteService {
             distanceKm: totalRouteKm,
             durationSeconds: durationSec,
             isJalanTikus: isJalanTikus,
-            snappedFrom: pts.first,
-            snappedTo: pts.last,
+            snappedFrom: snappedStartPt,
+            snappedTo: snappedEndPt,
             originSnapDistanceMeters: originGapM,
             destinationSnapDistanceMeters: destGapM,
             usesTollRoad: usesToll,
@@ -980,6 +1027,31 @@ class OsrmRouteService {
       pts.add(LatLng(lat / 1e6, lon / 1e6));
     }
     return pts;
+  }
+
+  /// Mengodekan titik koordinat ke polyline presisi 6 (`1e6`) untuk pengujian Valhalla.
+  static String encodePolyline6ForTest(List<LatLng> pts) {
+    final buf = StringBuffer();
+    int prevLat = 0;
+    int prevLon = 0;
+    void writeVal(int val) {
+      var v = val < 0 ? (((-val) - 1) << 1) | 1 : (val << 1);
+      while (v >= 0x20) {
+        buf.writeCharCode((0x20 | (v & 0x1F)) + 63);
+        v >>= 5;
+      }
+      buf.writeCharCode(v + 63);
+    }
+
+    for (final pt in pts) {
+      final lat = (pt.latitude * 1e6).round();
+      final lon = (pt.longitude * 1e6).round();
+      writeVal(lat - prevLat);
+      writeVal(lon - prevLon);
+      prevLat = lat;
+      prevLon = lon;
+    }
+    return buf.toString();
   }
 
   _ParsedOsrmBatch _parseDynamicBatch(
@@ -1057,18 +1129,21 @@ class OsrmRouteService {
         if (!valid || pts.length < 2) continue;
 
         // Hitung ulang jarak snap aktual ke ujung jalan (jika OSRM tidak mengirim distance)
-        final actualOriginGapM = haversineDistanceKm(from, pts.first) * 1000.0;
-        final actualDestGapM = haversineDistanceKm(to, pts.last) * 1000.0;
+        final snappedStartPt = pts.first;
+        final snappedEndPt = pts.last;
+        final actualOriginGapM = haversineDistanceKm(from, snappedStartPt) * 1000.0;
+        final actualDestGapM = haversineDistanceKm(to, snappedEndPt) * 1000.0;
         final effOriginSnapM =
             originSnapM > 0 ? originSnapM : actualOriginGapM;
         final effDestSnapM = destSnapM > 0 ? destSnapM : actualDestGapM;
 
-        // Hanya sambungkan langsung ujung jalan ke koordinat jika jaraknya sangat dekat (<= 160 m);
-        // jika > 160 m (area laut/gunung/non-jalan), biarkan polyline jalan berhenti TEPAT di jalan!
-        if (effOriginSnapM <= 160.0 && actualOriginGapM > 2.0) {
+        // Hanya sambungkan langsung ujung jalan ke koordinat jika sangat dekat (<= 28 m);
+        // jika > 28 m (gang sempit, blok perumahan, laut, atau lahan tanpa jalan),
+        // biarkan polyline aspal berhenti TEPAT di tepi jalan dan sisanya jadi jalur titik-titik!
+        if (effOriginSnapM <= 28.0 && actualOriginGapM > 2.0) {
           pts.insert(0, from);
         }
-        if (effDestSnapM <= 160.0 && actualDestGapM > 2.0) {
+        if (effDestSnapM <= 28.0 && actualDestGapM > 2.0) {
           pts.add(to);
         }
 
@@ -1169,8 +1244,8 @@ class OsrmRouteService {
             distanceKm: totalRouteKm,
             durationSeconds: durationSec,
             isJalanTikus: isJalanTikus,
-            snappedFrom: pts.first,
-            snappedTo: pts.last,
+            snappedFrom: snappedStartPt,
+            snappedTo: snappedEndPt,
             originSnapDistanceMeters: effOriginSnapM,
             destinationSnapDistanceMeters: effDestSnapM,
             usesTollRoad: usesToll,
@@ -1565,11 +1640,85 @@ class OsrmRouteService {
     return null;
   }
 
+  /// Menyelaraskan konektor titik dinamis ke persimpangan graf terdekat via OSRM
+  /// (menolak tol, U-turn tajam, atau pemaksaan menembus hambatan bangunan/sungai).
+  Future<Map<String, List<LatLng>>> fetchSnappedConnectors({
+    required List<({String id, LatLng from, LatLng to})> connectors,
+    bool includeJalanTikus = false,
+    Duration timeout = const Duration(seconds: 6),
+  }) async {
+    if (!enabled || connectors.isEmpty) return const {};
+    final out = <String, List<LatLng>>{};
+
+    final futures = connectors.map((c) async {
+      final directKm = haversineDistanceKm(c.from, c.to);
+      if (directKm <= 0.028) {
+        return MapEntry<String, List<LatLng>?>(c.id, [c.from, c.to]);
+      }
+      if (directKm > 3.5) {
+        return MapEntry<String, List<LatLng>?>(c.id, null);
+      }
+
+      List<LatLng>? pts = await _requestSingleEdge(
+        from: c.from,
+        via: null,
+        to: c.to,
+        timeout: timeout,
+        prependEndpoints: false,
+      );
+
+      if ((pts == null || pts.length < 2) && includeJalanTikus) {
+        final tikus = await _fetchValhallaMotorcycle(
+          from: c.from,
+          to: c.to,
+          useHighways: 0.15,
+          useTrails: 0.90,
+          shortest: true,
+          alternates: 0,
+          isJalanTikus: true,
+          timeout: timeout,
+        );
+        if (tikus.paths.isNotEmpty && !tikus.paths.first.usesTollRoad) {
+          pts = tikus.paths.first.points;
+        }
+      }
+
+      if (pts == null || pts.length < 2) {
+        return MapEntry<String, List<LatLng>?>(c.id, null);
+      }
+
+      final startGapM = haversineDistanceKm(c.from, pts.first) * 1000.0;
+      final endGapM = haversineDistanceKm(c.to, pts.last) * 1000.0;
+      if (startGapM > 45.0 || endGapM > 45.0) {
+        return MapEntry<String, List<LatLng>?>(c.id, null);
+      }
+
+      final snappedKm = RoadNetworkMap.computePolylineKm(pts);
+      final maxAllowedKm = math.max(directKm * 2.35, directKm + 0.75);
+      if (snappedKm <= 0.01 ||
+          snappedKm > maxAllowedKm ||
+          hasSharpUturn(pts)) {
+        return MapEntry<String, List<LatLng>?>(c.id, null);
+      }
+      return MapEntry<String, List<LatLng>?>(c.id, pts);
+    });
+
+    final results = await Future.wait(futures);
+    for (final entry in results) {
+      final val = entry.value;
+      if (val != null && val.length >= 2) {
+        out[entry.key] = List<LatLng>.unmodifiable(val);
+      }
+    }
+    return out;
+  }
+
   Future<List<LatLng>?> _requestSingleEdge({
     required LatLng from,
     required LatLng? via,
     required LatLng to,
     required Duration timeout,
+    bool prependEndpoints = true,
   }) async {
     final pts = <LatLng>[from, ?via, to];
     final coordSpec = pts
@@ -1619,7 +1768,10 @@ class OsrmRouteService {
       final rawCoords = geometry['coordinates'];
       if (rawCoords is! List || rawCoords.length < 2) return null;
 
-      final snapped = <LatLng>[from];
+      final snapped = <LatLng>[];
+      if (prependEndpoints) {
+        snapped.add(from);
+      }
       for (final item in rawCoords) {
         if (item is List && item.length >= 2) {
           final lon = (item[0] as num?)?.toDouble();
@@ -1627,18 +1779,26 @@ class OsrmRouteService {
           if (lat != null && lon != null) {
             final pt = LatLng(lat, lon);
             if (!SerangGeoBounds.isValidJavaCoord(pt)) return null;
-            final prev = snapped.last;
-            if ((prev.latitude - pt.latitude).abs() > 1e-6 ||
-                (prev.longitude - pt.longitude).abs() > 1e-6) {
+            if (snapped.isEmpty) {
               snapped.add(pt);
+            } else {
+              final prev = snapped.last;
+              if ((prev.latitude - pt.latitude).abs() > 1e-6 ||
+                  (prev.longitude - pt.longitude).abs() > 1e-6) {
+                snapped.add(pt);
+              }
             }
           }
         }
       }
-      final prevLast = snapped.last;
-      if ((prevLast.latitude - to.latitude).abs() > 1e-6 ||
-          (prevLast.longitude - to.longitude).abs() > 1e-6) {
-        snapped.add(to);
+      if (snapped.isNotEmpty &&
+          (prependEndpoints ||
+              haversineDistanceKm(snapped.last, to) * 1000.0 <= 28.0)) {
+        final prevLast = snapped.last;
+        if ((prevLast.latitude - to.latitude).abs() > 1e-6 ||
+            (prevLast.longitude - to.longitude).abs() > 1e-6) {
+          snapped.add(to);
+        }
       }
 
       return snapped.length >= 2 ? snapped : null;

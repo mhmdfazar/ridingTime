@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../controllers/navigation_controller.dart';
 import '../../core/theme/app_theme.dart';
 import '../../models/ride_state.dart';
+import '../../models/road_network.dart';
 import '../../models/waypoint.dart';
 import '../../services/place_search_service.dart';
 import '../common/animated_theme_toggle.dart';
@@ -523,6 +524,7 @@ class _MapGoalSearchSheetState extends State<_MapGoalSearchSheet> {
   }
 
   void _pickLocalWaypoint(Waypoint wp) {
+    widget.controller.recordRecentSearchFromWaypoint(wp);
     Navigator.of(context).pop();
     if (_target == SearchPickTarget.origin) {
       widget.controller.setOriginWaypoint(wp, focusCamera: true);
@@ -721,11 +723,80 @@ class _MapGoalSearchSheetState extends State<_MapGoalSearchSheet> {
                 child: ListView(
                   shrinkWrap: true,
                   children: [
+                    Builder(
+                      builder: (context) {
+                        final qNorm = _query.trim().toLowerCase();
+                        final visibleRecent = qNorm.isEmpty
+                            ? ctrl.recentSearches
+                            : ctrl.recentSearches
+                                  .where(
+                                    (r) =>
+                                        r.name.toLowerCase().contains(qNorm) ||
+                                        r.subtitle.toLowerCase().contains(
+                                          qNorm,
+                                        ),
+                                  )
+                                  .toList(growable: false);
+                        if (visibleRecent.isEmpty) {
+                          return const SizedBox.shrink();
+                        }
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      'TERAKHIR ANDA CARI (${visibleRecent.length})',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: 0.4,
+                                        color: palette.brandPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                  GestureDetector(
+                                    onTap: ctrl.clearRecentSearches,
+                                    child: Text(
+                                      'Hapus Semua',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: palette.textMuted,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            for (final recent in visibleRecent) ...[
+                              _RemotePlaceSheetRow(
+                                place: recent,
+                                distanceKm: haversineDistanceKm(
+                                  ctrl.riderOriginPosition,
+                                  recent.position,
+                                ),
+                                isRecent: true,
+                                onRemove: () => ctrl.removeRecentSearch(recent),
+                                onTap: () => _pickRemotePlace(recent),
+                              ),
+                              const SizedBox(height: 7),
+                            ],
+                            const SizedBox(height: 6),
+                          ],
+                        );
+                      },
+                    ),
                     if (_remoteResults.isNotEmpty) ...[
                       Padding(
                         padding: const EdgeInsets.only(bottom: 6),
                         child: Text(
-                          'HASIL REAL-TIME PULAU JAWA (${_remoteResults.length})',
+                          'HASIL REAL-TIME PULAU JAWA (${_remoteResults.length}) · HAVERSINE',
                           style: TextStyle(
                             fontSize: 10.5,
                             fontWeight: FontWeight.w800,
@@ -737,6 +808,10 @@ class _MapGoalSearchSheetState extends State<_MapGoalSearchSheet> {
                       for (final place in _remoteResults) ...[
                         _RemotePlaceSheetRow(
                           place: place,
+                          distanceKm: haversineDistanceKm(
+                            ctrl.riderOriginPosition,
+                            place.position,
+                          ),
                           onTap: () => _pickRemotePlace(place),
                         ),
                         const SizedBox(height: 7),
@@ -870,14 +945,27 @@ class _PickTargetPill extends StatelessWidget {
 }
 
 class _RemotePlaceSheetRow extends StatelessWidget {
-  const _RemotePlaceSheetRow({required this.place, required this.onTap});
+  const _RemotePlaceSheetRow({
+    required this.place,
+    required this.distanceKm,
+    required this.onTap,
+    this.isRecent = false,
+    this.onRemove,
+  });
 
   final PlaceSearchResult place;
+  final double distanceKm;
   final VoidCallback onTap;
+  final bool isRecent;
+  final VoidCallback? onRemove;
 
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
+    final distText = distanceKm < 1.0
+        ? '${(distanceKm * 1000).round()} m'
+        : '~${distanceKm.toStringAsFixed(1)} km';
+
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -901,7 +989,11 @@ class _RemotePlaceSheetRow extends StatelessWidget {
                   color: place.accentColor.withValues(alpha: 0.14),
                   borderRadius: BorderRadius.circular(10),
                 ),
-                child: Icon(place.icon, size: 18, color: place.accentColor),
+                child: Icon(
+                  isRecent ? Icons.history_rounded : place.icon,
+                  size: 18,
+                  color: place.accentColor,
+                ),
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -930,21 +1022,53 @@ class _RemotePlaceSheetRow extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 6),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                decoration: BoxDecoration(
-                  color: place.accentColor.withValues(alpha: 0.13),
-                  borderRadius: BorderRadius.circular(RidingRadius.pill),
-                ),
-                child: Text(
-                  place.categoryBadge,
-                  style: TextStyle(
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w800,
-                    color: place.accentColor,
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '$distText Lurus',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 10.5,
+                      color: palette.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: place.accentColor.withValues(alpha: 0.13),
+                      borderRadius: BorderRadius.circular(RidingRadius.pill),
+                    ),
+                    child: Text(
+                      place.categoryBadge,
+                      style: TextStyle(
+                        fontSize: 9.2,
+                        fontWeight: FontWeight.w800,
+                        color: place.accentColor,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (onRemove != null) ...[
+                const SizedBox(width: 2),
+                IconButton(
+                  tooltip: 'Hapus dari riwayat cari',
+                  onPressed: onRemove,
+                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                  icon: Icon(
+                    Icons.close_rounded,
+                    size: 16,
+                    color: palette.textMuted,
                   ),
                 ),
-              ),
+              ],
             ],
           ),
         ),

@@ -824,7 +824,7 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
                   child: GestureDetector(
                     onTap: () => ctrl.editEdgeObstacleById(
                       edge.id,
-                      forceTool: ObstacleEditTool.traffic,
+                      forceTool: ObstacleEditTool.block,
                     ),
                     child: Container(
                       decoration: BoxDecoration(
@@ -905,7 +905,9 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
               if (step.arrivedEdgeId != null &&
                   seenEdgeIds.add(step.arrivedEdgeId!)) {
                 final edge = map.edgeById(step.arrivedEdgeId!);
-                if (edge != null && edge.geometry.length >= 2) {
+                if (edge != null &&
+                    edge.isOsrmSnapped &&
+                    edge.geometry.length >= 2) {
                   // Arah aliran menuju step.currentNodeId
                   final oriented = edge.geometryForDirection(
                     reversed: edge.toNodeId != step.currentNodeId,
@@ -946,7 +948,11 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
               for (final eId in step.newlyOpenedEdgeIds) {
                 if (!seenEdgeIds.add(eId)) continue;
                 final edge = map.edgeById(eId);
-                if (edge == null || edge.geometry.length < 2) continue;
+                if (edge == null ||
+                    !edge.isOsrmSnapped ||
+                    edge.geometry.length < 2) {
+                  continue;
+                }
                 final oriented = edge.geometryForDirection(
                   reversed: edge.fromNodeId != step.currentNodeId,
                 );
@@ -1068,18 +1074,25 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
                   : _slicePolylineByFraction(res.polylinePoints, revealFrac);
               if (optimalPts.length >= 2) {
                 if (res.isSnappingPending) {
-                  // Saat menunggu OSRM menyelaraskan jalan raya asli, tampilkan pratinjau
-                  // tipis putus-putus (tidak pernah menggambar garis solid keluar jalan).
-                  routePolylines.add(
-                    Polyline(
-                      points: optimalPts,
-                      strokeWidth: 4.0,
-                      strokeCap: StrokeCap.round,
-                      strokeJoin: StrokeJoin.round,
-                      color: colorScheme.primary.withValues(alpha: 0.45),
-                      pattern: StrokePattern.dashed(segments: const [8, 8]),
-                    ),
-                  );
+                  // Saat menunggu OSRM menyelaraskan jalan raya asli, hanya gambar pratinjau
+                  // putus-putus pada ruas jalan yang memang sudah ter-snap (hindari garis lurus).
+                  for (int ei = 0; ei < res.edgePath.length; ei++) {
+                    final e = map.edgeById(res.edgePath[ei]);
+                    if (e != null && e.isOsrmSnapped && e.geometry.length >= 2) {
+                      final rev = ei < res.nodePath.length - 1 &&
+                          e.fromNodeId != res.nodePath[ei];
+                      routePolylines.add(
+                        Polyline(
+                          points: e.geometryForDirection(reversed: rev),
+                          strokeWidth: 4.0,
+                          strokeCap: StrokeCap.round,
+                          strokeJoin: StrokeJoin.round,
+                          color: colorScheme.primary.withValues(alpha: 0.45),
+                          pattern: StrokePattern.dashed(segments: const [8, 8]),
+                        ),
+                      );
+                    }
+                  }
                 } else {
                   // Halo luar rute optimal A*
                   routePolylines.add(
@@ -1129,9 +1142,11 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
                 }
               }
             }
+          }
 
+          if (res != null) {
             // Jalur titik-titik gaya jalan kaki Google Maps untuk segmen tanpa jalan motor
-            // (area laut, gunung, pulau terpisah, atau di luar jaringan jalan).
+            // (area laut, gunung, gang sempit > 28 m, atau di luar jaringan jalan utama).
             const walkingDotColor = Color(0xFF0284C7);
             for (final walkSeg in [
               res.originWalkingConnectorPoints,
@@ -1154,11 +1169,16 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
             }
           }
 
-          // Marker badge ikon pejalan kaki di tengah segmen titik-titik (jika ada area non-jalan)
+          // Marker badge ikon pejalan kaki di tengah segmen titik-titik (jika ada area non-jalan >= 50 m)
           final walkingMarkers = <Marker>[];
           if (res != null &&
               res.hasNoRoadAccess &&
-              res.walkingConnectorPoints.length >= 2) {
+              res.walkingConnectorPoints.length >= 2 &&
+              haversineDistanceKm(
+                    res.walkingConnectorPoints.first,
+                    res.walkingConnectorPoints.last,
+                  ) >=
+                  0.05) {
             final wpPts = res.walkingConnectorPoints;
             final midWalk = lerpLatLng(wpPts.first, wpPts.last, 0.5);
             if (_isValidLatLng(midWalk)) {
@@ -1493,6 +1513,11 @@ class _RoadMapCanvasState extends State<RoadMapCanvas>
                       _NoRoadAccessWarningBanner(
                         message: ctrl.activeResult!.offRoadWarningMessage!,
                         isCompact: widget.isCompact,
+                        recommendJalanTikus:
+                            ctrl.activeResult!.recommendJalanTikus &&
+                            !ctrl.isJalanTikusMode,
+                        onEnableJalanTikus: () =>
+                            ctrl.setJalanTikusMode(true),
                       ),
                     ] else if (ctrl.activeResult != null &&
                         ctrl.activeResult!.isSnappingPending) ...[
@@ -2146,18 +2171,34 @@ class _ObstacleModeBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final isOneWayTool = controller.obstacleEditTool == ObstacleEditTool.oneWay;
-    final hintText = isOneWayTool
-        ? 'Ketuk ruas: 1 Arah (Lawan) → Balik Arah → 2 Arah'
-        : 'Ketuk ruas: Lancar → Sedang → Padat → Tutup';
+    final tool = controller.obstacleEditTool;
+    final isTrafficTool = tool == ObstacleEditTool.traffic;
+    final isBlockTool = tool == ObstacleEditTool.block;
+    final isOneWayTool = tool == ObstacleEditTool.oneWay;
+    final hintText = switch (tool) {
+      ObstacleEditTool.traffic => 'Ketuk ruas: Lancar → Sedang → Padat',
+      ObstacleEditTool.block => 'Ketuk ruas: Tutup Jalan ↔ Buka Kembali',
+      ObstacleEditTool.oneWay =>
+        'Ketuk ruas: 1 Arah (Lawan) → Balik Arah → 2 Arah',
+    };
+    final bannerColor = switch (tool) {
+      ObstacleEditTool.traffic => const Color(0xFFB45309),
+      ObstacleEditTool.block => colorScheme.error,
+      ObstacleEditTool.oneWay => oneWayColor,
+    };
+    final headerIcon = switch (tool) {
+      ObstacleEditTool.traffic => Icons.traffic_rounded,
+      ObstacleEditTool.block => Icons.block_rounded,
+      ObstacleEditTool.oneWay => Icons.u_turn_right_rounded,
+    };
     final notice = controller.lastObstacleEditNotice;
 
     return ConstrainedBox(
-      constraints: BoxConstraints(maxWidth: isCompact ? 274 : 390),
+      constraints: BoxConstraints(maxWidth: isCompact ? 278 : 408),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
         decoration: BoxDecoration(
-          color: isOneWayTool ? oneWayColor : colorScheme.error,
+          color: bannerColor,
           borderRadius: BorderRadius.circular(12),
           boxShadow: [
             BoxShadow(
@@ -2175,9 +2216,7 @@ class _ObstacleModeBanner extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(
-                  isOneWayTool
-                      ? Icons.u_turn_right_rounded
-                      : Icons.traffic_rounded,
+                  headerIcon,
                   size: 14,
                   color: Colors.white,
                 ),
@@ -2211,11 +2250,18 @@ class _ObstacleModeBanner extends StatelessWidget {
               runSpacing: 5,
               children: [
                 _ObstacleModeChip(
-                  label: 'Macet / Tutup',
-                  selected: !isOneWayTool,
+                  label: 'Macet',
+                  selected: isTrafficTool,
                   icon: Icons.traffic_rounded,
                   onTap: () =>
                       controller.setObstacleEditTool(ObstacleEditTool.traffic),
+                ),
+                _ObstacleModeChip(
+                  label: 'Tutup Jalan',
+                  selected: isBlockTool,
+                  icon: Icons.block_rounded,
+                  onTap: () =>
+                      controller.setObstacleEditTool(ObstacleEditTool.block),
                 ),
                 _ObstacleModeChip(
                   label: 'Edit Arah Ruas',
@@ -2594,10 +2640,14 @@ class _NoRoadAccessWarningBanner extends StatelessWidget {
   const _NoRoadAccessWarningBanner({
     required this.message,
     required this.isCompact,
+    this.recommendJalanTikus = false,
+    this.onEnableJalanTikus,
   });
 
   final String message;
   final bool isCompact;
+  final bool recommendJalanTikus;
+  final VoidCallback? onEnableJalanTikus;
 
   @override
   Widget build(BuildContext context) {
@@ -2636,9 +2686,11 @@ class _NoRoadAccessWarningBanner extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Text(
-                    'Tidak Ada Jalur Motor Langsung',
-                    style: TextStyle(
+                  Text(
+                    recommendJalanTikus
+                        ? 'Jalur Utama Terhalang · Coba Jalan Tikus'
+                        : 'Tidak Ada Jalur Motor Langsung',
+                    style: const TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w800,
                       color: Colors.white,
@@ -2654,6 +2706,42 @@ class _NoRoadAccessWarningBanner extends StatelessWidget {
                       height: 1.35,
                     ),
                   ),
+                  if (recommendJalanTikus && onEnableJalanTikus != null) ...[
+                    const SizedBox(height: 7),
+                    Material(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(999),
+                      child: InkWell(
+                        onTap: onEnableJalanTikus,
+                        borderRadius: BorderRadius.circular(999),
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.alt_route_rounded,
+                                size: 13,
+                                color: Color(0xFF92400E),
+                              ),
+                              SizedBox(width: 5),
+                              Text(
+                                'Aktifkan Jalan Tikus (Motor)',
+                                style: TextStyle(
+                                  fontSize: 10.4,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF92400E),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),

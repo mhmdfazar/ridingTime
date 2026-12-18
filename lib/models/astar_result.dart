@@ -205,6 +205,7 @@ class AStarResult {
     this.walkingConnectorPoints = const [],
     this.originWalkingConnectorPoints = const [],
     this.isSnappingPending = false,
+    this.recommendJalanTikus = false,
   });
 
   final bool found;
@@ -265,6 +266,10 @@ class AStarResult {
   /// Bernilai true sementara geometri jalan raya asli OSRM masih diselaraskan secara asinkron.
   final bool isSnappingPending;
 
+  /// Bernilai true jika jalan raya utama terhalang/tidak menjangkau tujuan,
+  /// namun terdapat Jalan Tikus (gang motor) yang dapat mencapainya.
+  final bool recommendJalanTikus;
+
   bool get hasAlternative =>
       alternativeNodePath.length >= 2 && alternativeEdgePath.isNotEmpty;
 
@@ -278,6 +283,7 @@ class AStarResult {
     List<LatLng>? walkingConnectorPoints,
     List<LatLng>? originWalkingConnectorPoints,
     bool? isSnappingPending,
+    bool? recommendJalanTikus,
   }) {
     return AStarResult(
       found: found,
@@ -309,6 +315,7 @@ class AStarResult {
           ? List<LatLng>.unmodifiable(originWalkingConnectorPoints)
           : this.originWalkingConnectorPoints,
       isSnappingPending: isSnappingPending ?? this.isSnappingPending,
+      recommendJalanTikus: recommendJalanTikus ?? this.recommendJalanTikus,
     );
   }
 

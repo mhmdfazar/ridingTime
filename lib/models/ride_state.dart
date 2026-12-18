@@ -103,10 +103,13 @@ enum SearchPickTarget {
 
 /// Jenis alat pengeditan ruas jalan saat Mode Edit Hambatan Jalan aktif.
 enum ObstacleEditTool {
-  /// Mengubah kondisi kepadatan lalu lintas / penutupan ruas jalan.
-  traffic('Macet / Tutup'),
+  /// Mengubah kondisi kepadatan lalu lintas (Lancar → Sedang → Padat).
+  traffic('Macet'),
 
-  /// Mengatur aturan jalan satu arah (2 Arah → 1 Arah → Balik Arah).
+  /// Menutup atau membuka kembali ruas jalan yang tidak dapat dilalui.
+  block('Tutup Jalan'),
+
+  /// Mengatur aturan jalan satu arah (1 Arah → Balik Arah → 2 Arah).
   oneWay('Edit 1 Arah');
 
   const ObstacleEditTool(this.label);

@@ -1,4 +1,8 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:riding_time/controllers/navigation_controller.dart';
 import 'package:riding_time/engine/astar_pathfinder.dart';
@@ -1247,37 +1251,32 @@ void main() {
       final midEdge = ctrl.map.edgeById(midEdgeId)!;
       final tapPt = midEdge.midpoint;
 
-      // 1. Uji Edit Macet / Tutup: Lancar -> Sedang -> Padat -> Tutup (Blocked) wajib mengalihkan rute!
+      // 1. Uji Edit Macet terpisah (Lancar -> Sedang -> Padat -> Lancar) dan Edit Tutup Jalan terpisah (Tutup <-> Buka).
       ctrl.toggleEditObstaclesMode();
       ctrl.setObstacleEditTool(ObstacleEditTool.traffic);
 
-      bool sawDetourNotice = false;
       ctrl.handleMapTap(tapPt); // Sedang
       expect(ctrl.map.edgeById(midEdgeId)!.traffic, RoadTraffic.sedang);
-      if ((ctrl.lastObstacleEditNotice ?? '').contains('Rute dialihkan')) {
-        sawDetourNotice = true;
-      }
 
       ctrl.handleMapTap(tapPt); // Padat
       expect(ctrl.map.edgeById(midEdgeId)!.traffic, RoadTraffic.padat);
-      if ((ctrl.lastObstacleEditNotice ?? '').contains('Rute dialihkan')) {
-        sawDetourNotice = true;
-      }
 
+      // Ketukan ke-3 pada tool Macet mengembalikan ke Lancar (tidak menutup jalan).
+      ctrl.handleMapTap(tapPt);
+      expect(ctrl.map.edgeById(midEdgeId)!.traffic, RoadTraffic.lancar);
+
+      // Uji tool Tutup Jalan terpisah (1 ketuk langsung menutup jalan -> rute wajib dialihkan!).
+      ctrl.setObstacleEditTool(ObstacleEditTool.block);
       ctrl.handleMapTap(tapPt); // Tutup (Blocked)
       expect(ctrl.map.edgeById(midEdgeId)!.traffic, RoadTraffic.blocked);
-      if ((ctrl.lastObstacleEditNotice ?? '').contains('Rute dialihkan')) {
-        sawDetourNotice = true;
-      }
       expect(ctrl.activeResult?.found, isTrue);
       expect(ctrl.activeResult!.edgePath, isNot(contains(midEdgeId)));
-      expect(sawDetourNotice, isTrue);
       expect(
         ctrl.lastObstacleEditNotice,
         anyOf(contains('Rute dialihkan'), contains('Rute menghindari ruas ini')),
       );
 
-      // Ketukan ke-4 membuka kembali jalan menjadi Lancar.
+      // Ketuk ulang dengan tool Tutup Jalan membuka kembali jalan menjadi Lancar.
       ctrl.handleMapTap(tapPt);
       expect(ctrl.map.edgeById(midEdgeId)!.traffic, RoadTraffic.lancar);
 
@@ -1312,6 +1311,170 @@ void main() {
       ctrl.editEdgeObstacleById(directTargetId, forceTool: ObstacleEditTool.oneWay);
       expect(ctrl.map.edgeById(directTargetId)!.isOneWay, isTrue);
       expect(ctrl.activeResult!.edgePath, isNot(contains(directTargetId)));
+
+      // Pulihkan ke 2 arah lalu uji tutup jalur langsung via blokade.
+      ctrl.editEdgeObstacleById(directTargetId, forceTool: ObstacleEditTool.oneWay);
+      ctrl.editEdgeObstacleById(directTargetId, forceTool: ObstacleEditTool.oneWay);
+      final blockId = ctrl.activeResult!.edgePath[ctrl.activeResult!.edgePath.length ~/ 2];
+      ctrl.editEdgeObstacleById(blockId, forceTool: ObstacleEditTool.block);
+      expect(ctrl.map.edgeById(blockId)!.traffic, RoadTraffic.blocked);
+      expect(ctrl.activeResult!.edgePath, isNot(contains(blockId)));
+    });
+
+    test('blocking a dual-carriageway OSM edge synchronously blocks its parallel twin lane (no driving under red X)', () async {
+      final ctrl = NavigationController(storage: HistoryStorage.memory());
+      await ctrl.storageReady;
+      addTearDown(ctrl.dispose);
+
+      // Cari pasangan edge dual-carriageway paralel berdekatan pada graf Serang OSM (e_osm_*).
+      RoadEdge? twinA;
+      RoadEdge? twinB;
+      for (final a in ctrl.map.edges) {
+        if (!a.id.startsWith('e_osm_') || a.geometry.length < 2) continue;
+        final bA = bearingDegrees(a.geometry.first, a.geometry.last);
+        for (final b in ctrl.map.edges) {
+          if (b.id == a.id ||
+              !b.id.startsWith('e_osm_') ||
+              b.geometry.length < 2 ||
+              b.isJalanTikus != a.isJalanTikus) {
+            continue;
+          }
+          final bB = bearingDegrees(b.geometry.first, b.geometry.last);
+          final diff = (((bB - bA + 540.0) % 360.0) - 180.0).abs();
+          if (diff <= 30.0 || diff >= 150.0) {
+            if (a.distanceToLatLngKm(b.midpoint) <= 0.045 &&
+                a.distanceToLatLngKm(b.geometry.first) <= 0.055) {
+              twinA = a;
+              twinB = b;
+              break;
+            }
+          }
+        }
+        if (twinA != null) break;
+      }
+
+      expect(twinA, isNotNull);
+      expect(twinB, isNotNull);
+      ctrl.editEdgeObstacleById(twinA!.id, forceTool: ObstacleEditTool.block);
+      expect(ctrl.map.edgeById(twinA.id)!.traffic, RoadTraffic.blocked);
+      expect(ctrl.map.edgeById(twinB!.id)!.traffic, RoadTraffic.blocked);
+
+      // Aktifkan kembali: kedua jalur kembar ikut terbuka bersamaan.
+      ctrl.editEdgeObstacleById(twinA.id, forceTool: ObstacleEditTool.block);
+      expect(ctrl.map.edgeById(twinA.id)!.traffic, RoadTraffic.lancar);
+      expect(ctrl.map.edgeById(twinB.id)!.traffic, RoadTraffic.lancar);
+    });
+  });
+
+  group('Recent Searches Persistence & Tightened OSRM Snap Threshold', () {
+    test('persists recent searches (Terakhir Anda Cari) across restarts and deduplicates cleanly', () async {
+      final storage = HistoryStorage.memory();
+      final ctrl = NavigationController(storage: storage);
+      await ctrl.storageReady;
+
+      final fkip = PlaceSearchService.searchInstantCatalog('fkip uniba').first;
+      ctrl.setCustomPlaceAsDestination(fkip, openMap: false);
+      expect(ctrl.recentSearches, isNotEmpty);
+      expect(ctrl.recentSearches.first.id, fkip.id);
+
+      // Duplikat tidak menumpuk.
+      ctrl.recordRecentSearch(fkip);
+      expect(ctrl.recentSearches.where((r) => r.id == fkip.id).length, 1);
+
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      ctrl.dispose();
+
+      final ctrl2 = NavigationController(storage: storage);
+      await ctrl2.storageReady;
+      addTearDown(ctrl2.dispose);
+      expect(ctrl2.recentSearches.map((r) => r.id), contains(fkip.id));
+
+      ctrl2.removeRecentSearch(fkip);
+      expect(ctrl2.recentSearches.where((r) => r.id == fkip.id), isEmpty);
+    });
+
+    test('stops motor route at road curb (> 28 m off-road) with dotted walking segment & alley probe', () async {
+      // Skenario: koordinat tujuan di tengah blok permukiman 90 m dari ujung jalan utama,
+      // namun Valhalla motorcycle trail dapat masuk lebih dekat.
+      final mockClient = MockClient((req) async {
+        final uriStr = req.url.toString();
+        if (uriStr.contains('valhalla1.openstreetmap.de')) {
+          final jsonParam = req.url.queryParameters['json'] ?? '';
+          final isProbe = jsonParam.contains('"use_trails":0.9');
+          if (isProbe) {
+            return http.Response(
+              jsonEncode({
+                'trip': {
+                  'summary': {'time': 120.0, 'has_toll': false},
+                  'legs': [
+                    {
+                      // Encoded ~[-6.1174, 106.1537] -> [-6.0861, 106.1670] (within 15m of target)
+                      'shape': OsrmRouteService.encodePolyline6ForTest([
+                        const LatLng(-6.1174, 106.1537),
+                        const LatLng(-6.0980, 106.1610),
+                        const LatLng(-6.08605, 106.16705),
+                      ]),
+                      'maneuvers': [
+                        {
+                          'street_names': ['Gang Melati'],
+                          'begin_shape_index': 0,
+                          'end_shape_index': 2,
+                        },
+                      ],
+                    },
+                  ],
+                },
+              }),
+              200,
+            );
+          }
+          // Rute utama berhenti ~120 m selatan dari target (tidak tembus lurus ke bidang tanah).
+          return http.Response(
+            jsonEncode({
+              'trip': {
+                'summary': {'time': 240.0, 'has_toll': false},
+                'legs': [
+                  {
+                    'shape': OsrmRouteService.encodePolyline6ForTest([
+                      const LatLng(-6.1174, 106.1537),
+                      const LatLng(-6.0990, 106.1605),
+                      const LatLng(-6.0872, 106.1670),
+                    ]),
+                    'maneuvers': [
+                      {
+                        'street_names': ['Jalan Raya Banten'],
+                        'begin_shape_index': 0,
+                        'end_shape_index': 2,
+                      },
+                    ],
+                  },
+                ],
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response('{"code":"NoRoute","routes":[]}', 400);
+      });
+
+      final service = OsrmRouteService(enabled: true, client: mockClient);
+      final res = await service.fetchDynamicPointToPointRoutes(
+        from: const LatLng(-6.1174, 106.1537),
+        to: const LatLng(-6.0860, 106.1670),
+        includeJalanTikus: false,
+      );
+
+      expect(res.paths, isNotEmpty);
+      // Karena gap ~133 m (> 28 m), ujung jalan utama TIDAK boleh memaksa lurus ke koordinat tujuan!
+      expect(
+        haversineDistanceKm(
+          res.paths.first.points.last,
+          const LatLng(-6.0860, 106.1670),
+        ),
+        greaterThan(0.08),
+      );
+      expect(res.destinationOffRoadMeters, greaterThan(80.0));
+      expect(res.canReachViaJalanTikus, isTrue);
     });
   });
 }

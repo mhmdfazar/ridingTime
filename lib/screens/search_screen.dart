@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../controllers/navigation_controller.dart';
 import '../core/theme/app_theme.dart';
 import '../models/ride_state.dart';
+import '../models/road_network.dart';
 import '../models/waypoint.dart';
 import '../services/place_search_service.dart';
 import '../widgets/common/floating_glass_navbar.dart';
@@ -76,6 +77,7 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   void _selectLocalWaypoint(Waypoint wp) {
+    widget.controller.recordRecentSearchFromWaypoint(wp);
     if (_pickTarget == SearchPickTarget.origin) {
       widget.controller.setOriginWaypoint(wp, focusCamera: true, openMap: true);
     } else {
@@ -153,7 +155,7 @@ class _SearchScreenState extends State<SearchScreen> {
                               ),
                               const SizedBox(width: 10),
                               Text(
-                                '${results.length} Lokasi',
+                                '${results.length + _onlineResults.length} Lokasi',
                                 style: Theme.of(context).textTheme.bodyMedium
                                     ?.copyWith(
                                       color: palette.textMuted,
@@ -356,6 +358,89 @@ class _SearchScreenState extends State<SearchScreen> {
                             onTap: ctrl.openAStarUOGraph,
                           ),
                           const SizedBox(height: 16),
+                          // Terakhir Anda Cari (riwayat pencarian tersimpan + jarak Haversine garis lurus)
+                          Builder(
+                            builder: (context) {
+                              final qNorm = ctrl.searchQuery.trim().toLowerCase();
+                              final visibleRecent = qNorm.isEmpty
+                                  ? ctrl.recentSearches
+                                  : ctrl.recentSearches
+                                        .where(
+                                          (r) =>
+                                              r.name.toLowerCase().contains(
+                                                    qNorm,
+                                                  ) ||
+                                              r.subtitle
+                                                  .toLowerCase()
+                                                  .contains(qNorm),
+                                        )
+                                        .toList(growable: false);
+                              if (visibleRecent.isEmpty) {
+                                return const SizedBox.shrink();
+                              }
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Icon(
+                                        Icons.history_rounded,
+                                        size: 16,
+                                        color: palette.brandPrimary,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        child: Text(
+                                          'Terakhir Anda Cari (${visibleRecent.length})',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .titleSmall
+                                              ?.copyWith(
+                                                color: palette.brandPrimary,
+                                              ),
+                                        ),
+                                      ),
+                                      TextButton(
+                                        onPressed: ctrl.clearRecentSearches,
+                                        style: TextButton.styleFrom(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 2,
+                                          ),
+                                          minimumSize: Size.zero,
+                                          tapTargetSize:
+                                              MaterialTapTargetSize.shrinkWrap,
+                                        ),
+                                        child: const Text(
+                                          'Hapus Semua',
+                                          style: TextStyle(fontSize: 11.5),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  for (final recent in visibleRecent) ...[
+                                    _OnlinePlaceResultCard(
+                                      place: recent,
+                                      distanceKm: haversineDistanceKm(
+                                        ctrl.riderOriginPosition,
+                                        recent.position,
+                                      ),
+                                      pickTarget: _pickTarget,
+                                      isRecent: true,
+                                      onRemove: () =>
+                                          ctrl.removeRecentSearch(recent),
+                                      onTap: () => _selectOnlinePlace(recent),
+                                    ),
+                                    const SizedBox(height: 8),
+                                  ],
+                                  const SizedBox(height: 8),
+                                ],
+                              );
+                            },
+                          ),
                           // Hasil Pencarian Real-Time Pulau Jawa (Photon / Nominatim OpenStreetMap)
                           if (_onlineResults.isNotEmpty) ...[
                             Row(
@@ -368,7 +453,9 @@ class _SearchScreenState extends State<SearchScreen> {
                                 const SizedBox(width: 6),
                                 Expanded(
                                   child: Text(
-                                    'Hasil Real-Time Pulau Jawa (${_onlineResults.length})',
+                                    'Hasil Real-Time Pulau Jawa (${_onlineResults.length}) · Jarak Haversine',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                     style: Theme.of(context).textTheme.titleSmall
                                         ?.copyWith(color: palette.brandPrimary),
                                   ),
@@ -379,6 +466,10 @@ class _SearchScreenState extends State<SearchScreen> {
                             for (final place in _onlineResults) ...[
                               _OnlinePlaceResultCard(
                                 place: place,
+                                distanceKm: haversineDistanceKm(
+                                  ctrl.riderOriginPosition,
+                                  place.position,
+                                ),
                                 pickTarget: _pickTarget,
                                 onTap: () => _selectOnlinePlace(place),
                               ),
@@ -641,24 +732,34 @@ class _EndpointSlotRow extends StatelessWidget {
 class _OnlinePlaceResultCard extends StatelessWidget {
   const _OnlinePlaceResultCard({
     required this.place,
+    required this.distanceKm,
     required this.pickTarget,
     required this.onTap,
+    this.isRecent = false,
+    this.onRemove,
   });
 
   final PlaceSearchResult place;
+  final double distanceKm;
   final SearchPickTarget pickTarget;
   final VoidCallback onTap;
+  final bool isRecent;
+  final VoidCallback? onRemove;
 
   @override
   Widget build(BuildContext context) {
     final palette = context.palette;
+    final straightLabel = distanceKm < 1.0
+        ? '${(distanceKm * 1000).round()} m (Lurus)'
+        : '${distanceKm.toStringAsFixed(distanceKm >= 100 ? 0 : 1)} km · Garis Lurus';
+
     return HoverGlowContainer(
       glowColor: place.accentColor,
       backgroundColor: palette.cardBg,
       borderColor: place.accentColor.withValues(alpha: 0.30),
       borderRadius: const BorderRadius.all(Radius.circular(18)),
       enableGlow: false,
-      padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+      padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
       onTap: onTap,
       child: Row(
         children: [
@@ -669,7 +770,11 @@ class _OnlinePlaceResultCard extends StatelessWidget {
               color: place.accentColor.withValues(alpha: 0.14),
               shape: BoxShape.circle,
             ),
-            child: Icon(place.icon, size: 20, color: place.accentColor),
+            child: Icon(
+              isRecent ? Icons.history_rounded : place.icon,
+              size: 20,
+              color: place.accentColor,
+            ),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -695,6 +800,7 @@ class _OnlinePlaceResultCard extends StatelessWidget {
                 Wrap(
                   spacing: 6,
                   runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Container(
                       padding: const EdgeInsets.symmetric(
@@ -734,12 +840,58 @@ class _OnlinePlaceResultCard extends StatelessWidget {
                         ),
                       ),
                     ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: palette.royalBlue.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(RidingRadius.pill),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.straighten_rounded,
+                            size: 11,
+                            color: palette.textSecondary,
+                          ),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              straightLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w800,
+                                color: palette.textSecondary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
               ],
             ),
           ),
-          Icon(Icons.chevron_right_rounded, color: palette.textMuted),
+          if (onRemove != null)
+            IconButton(
+              tooltip: 'Hapus dari riwayat cari',
+              onPressed: onRemove,
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              icon: Icon(
+                Icons.close_rounded,
+                size: 17,
+                color: palette.textMuted,
+              ),
+            )
+          else
+            Icon(Icons.chevron_right_rounded, color: palette.textMuted),
         ],
       ),
     );
@@ -927,7 +1079,7 @@ class _SearchResultCard extends StatelessWidget {
                       ),
                     ),
                     Text(
-                      '${distanceKm.toStringAsFixed(1)} km',
+                      '${distanceKm.toStringAsFixed(1)} km · Garis Lurus',
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         fontWeight: FontWeight.w700,
                         color: palette.textSecondary,

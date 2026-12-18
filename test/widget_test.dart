@@ -13,6 +13,7 @@ import 'package:riding_time/screens/search_screen.dart';
 import 'package:riding_time/screens/settings_screen.dart';
 import 'package:riding_time/screens/splash_screen.dart';
 import 'package:riding_time/services/history_storage.dart';
+import 'package:riding_time/services/place_search_service.dart';
 import 'package:riding_time/widgets/common/animated_theme_toggle.dart';
 import 'package:riding_time/widgets/common/floating_glass_navbar.dart';
 import 'package:riding_time/widgets/common/glow_button.dart';
@@ -498,8 +499,16 @@ void main() {
       await tester.pump(const Duration(milliseconds: 120));
       expect(controller.homeCategoryFilter, isNull);
 
+      // Uji Halaman Cari menampilkan riwayat pencarian & jarak Haversine garis lurus tanpa overflow.
+      final alunPlace = PlaceSearchService.searchInstantCatalog('uniba').first;
+      controller.recordRecentSearch(alunPlace);
+      controller.setTab(AppViewTab.search);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 550));
+      expect(find.textContaining('Terakhir Anda Cari'), findsOneWidget);
+      expect(find.textContaining('Garis Lurus'), findsWidgets);
+
       for (final tab in [
-        AppViewTab.search,
         AppViewTab.history,
         AppViewTab.settings,
       ]) {

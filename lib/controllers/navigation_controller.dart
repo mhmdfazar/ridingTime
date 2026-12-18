@@ -124,6 +124,8 @@ class NavigationController extends ChangeNotifier {
   int _historySeq = 2605;
   final List<RideHistoryEntry> _history = <RideHistoryEntry>[];
   final Set<String> _savedWaypointIds = <String>{};
+  static const int _maxRecentSearches = 8;
+  final List<PlaceSearchResult> _recentSearches = <PlaceSearchResult>[];
 
   /// Notifier 60fps untuk progres animasi pencarian A* (0.0 -> 1.0).
   final ValueNotifier<double> searchProgress = ValueNotifier<double>(0.0);
@@ -260,6 +262,8 @@ class NavigationController extends ChangeNotifier {
   RiderProfile get rider => defaultRider;
   List<RideHistoryEntry> get history => List.unmodifiable(_history);
   Set<String> get savedWaypointIds => Set.unmodifiable(_savedWaypointIds);
+  List<PlaceSearchResult> get recentSearches =>
+      List.unmodifiable(_recentSearches);
 
   bool isWaypointSaved(String waypointId) =>
       _savedWaypointIds.contains(waypointId);
@@ -814,12 +818,30 @@ class NavigationController extends ChangeNotifier {
         }
       }
 
+      final rawRecent = decoded['recentSearches'];
+      final loadedRecent = <PlaceSearchResult>[];
+      if (rawRecent is List) {
+        for (final item in rawRecent) {
+          if (item is Map) {
+            final parsed = _placeFromJson(
+              item.map((k, v) => MapEntry(k.toString(), v)),
+            );
+            if (parsed != null) {
+              loadedRecent.add(parsed);
+            }
+          }
+        }
+      }
+
       _history
         ..clear()
         ..addAll(loadedEntries);
       _savedWaypointIds
         ..clear()
         ..addAll(loadedSaved);
+      _recentSearches
+        ..clear()
+        ..addAll(loadedRecent.take(_maxRecentSearches));
       final savedSeq = (decoded['historySeq'] as num?)?.toInt();
       if (savedSeq != null && savedSeq > 0) {
         _historySeq = savedSeq;
@@ -961,6 +983,7 @@ class NavigationController extends ChangeNotifier {
           originNodeId: savedRouteOriginId,
           destinationNodeId: savedRouteDestId,
           allowJalanTikus: _isJalanTikusMode,
+          excludeUnsnappedApprox: _osrmService.enabled,
         );
         _phase = RidePhase.arrived;
         searchProgress.value = 1.0;
@@ -981,12 +1004,32 @@ class NavigationController extends ChangeNotifier {
             originNodeId: _riderOriginNodeId,
             destinationNodeId: targetWp.nodeId,
             allowJalanTikus: _isJalanTikusMode,
+            excludeUnsnappedApprox: _osrmService.enabled,
           );
           _phase = (_activeResult?.found ?? false)
               ? RidePhase.routeReady
               : RidePhase.idle;
           searchProgress.value = 1.0;
           rideProgress.value = 0.0;
+          final needsHydrate =
+              _osrmService.enabled &&
+              (!(_activeResult?.found ?? false) ||
+                  (_activeResult?.edgePath.any(
+                        (id) => !(_map.edgeById(id)?.isOsrmSnapped ?? false),
+                      ) ??
+                      false) ||
+                  targetWp.isCustomPin);
+          if (needsHydrate) {
+            final tid = ++_searchTriggerId;
+            unawaited(
+              _hydrateDynamicPointToPointOsrm(
+                originNodeId: _riderOriginNodeId,
+                destinationNodeId: targetWp.nodeId,
+                destinationName: targetWp.name,
+                triggerId: tid,
+              ),
+            );
+          }
         } else {
           final originWp = findSavedWaypoint(savedWpId, _riderOriginNodeId);
           if (originWp != null) {
@@ -1039,6 +1082,7 @@ class NavigationController extends ChangeNotifier {
             originNodeId: _riderOriginNodeId,
             destinationNodeId: _selectedWaypoint!.nodeId,
             allowJalanTikus: _isJalanTikusMode,
+            excludeUnsnappedApprox: _osrmService.enabled,
           );
         }
         notifyListeners();
@@ -1103,6 +1147,113 @@ class NavigationController extends ChangeNotifier {
     );
   }
 
+  static Map<String, dynamic> _placeToJson(PlaceSearchResult place) {
+    return <String, dynamic>{
+      'id': place.id,
+      'name': place.name,
+      'subtitle': place.subtitle,
+      'lat': place.position.latitude,
+      'lng': place.position.longitude,
+      'category': place.category.name,
+      'categoryBadge': place.categoryBadge,
+      'source': place.source,
+      'keywords': place.keywords,
+    };
+  }
+
+  static PlaceSearchResult? _placeFromJson(Map<String, dynamic> json) {
+    final id = json['id']?.toString();
+    final name = json['name']?.toString();
+    final lat = (json['lat'] as num?)?.toDouble();
+    final lng = (json['lng'] as num?)?.toDouble();
+    if (id == null ||
+        id.isEmpty ||
+        name == null ||
+        name.isEmpty ||
+        lat == null ||
+        lng == null) {
+      return null;
+    }
+    final pos = LatLng(lat, lng);
+    if (!SerangGeoBounds.isValidJavaCoord(pos)) return null;
+    final catName = json['category']?.toString();
+    final cat = WaypointCategory.values.firstWhere(
+      (c) => c.name == catName,
+      orElse: () => WaypointCategory.custom,
+    );
+    return PlaceSearchResult(
+      id: id,
+      name: name,
+      subtitle: json['subtitle']?.toString() ?? 'Pulau Jawa',
+      position: pos,
+      category: cat,
+      categoryBadge: json['categoryBadge']?.toString() ?? 'Lokasi',
+      source: json['source']?.toString() ?? 'Riwayat',
+      keywords: json['keywords']?.toString() ?? '',
+    );
+  }
+
+  /// Mencatat lokasi yang dipilih pengguna ke daftar "Terakhir Anda Cari".
+  void recordRecentSearch(PlaceSearchResult place) {
+    if (!SerangGeoBounds.isValidJavaCoord(place.position)) return;
+    final normName = place.name.trim().toLowerCase();
+    _recentSearches.removeWhere(
+      (existing) =>
+          existing.id == place.id ||
+          (existing.name.trim().toLowerCase() == normName &&
+              haversineDistanceKm(existing.position, place.position) <= 0.15),
+    );
+    _recentSearches.insert(0, place);
+    if (_recentSearches.length > _maxRecentSearches) {
+      _recentSearches.removeRange(_maxRecentSearches, _recentSearches.length);
+    }
+    _userMutatedHistory = true;
+    unawaited(_persistHistory());
+    notifyListeners();
+  }
+
+  /// Mencatat [Waypoint] dari daftar pencarian ke daftar "Terakhir Anda Cari".
+  void recordRecentSearchFromWaypoint(Waypoint wp) {
+    if (!SerangGeoBounds.isValidJavaCoord(wp.position)) return;
+    recordRecentSearch(
+      PlaceSearchResult(
+        id: wp.id.startsWith('wp_search_')
+            ? wp.id.substring('wp_search_'.length)
+            : wp.id,
+        name: wp.name,
+        subtitle: wp.district,
+        position: wp.position,
+        category: wp.category,
+        categoryBadge: wp.categoryLabel,
+        source: wp.isCustomPin ? 'Pencarian' : 'Katalog',
+      ),
+    );
+  }
+
+  /// Menghapus satu item dari daftar "Terakhir Anda Cari".
+  void removeRecentSearch(PlaceSearchResult place) {
+    final before = _recentSearches.length;
+    _recentSearches.removeWhere(
+      (item) =>
+          item.id == place.id &&
+          haversineDistanceKm(item.position, place.position) <= 0.05,
+    );
+    if (_recentSearches.length != before) {
+      _userMutatedHistory = true;
+      unawaited(_persistHistory());
+      notifyListeners();
+    }
+  }
+
+  /// Mengosongkan seluruh daftar "Terakhir Anda Cari".
+  void clearRecentSearches() {
+    if (_recentSearches.isEmpty) return;
+    _recentSearches.clear();
+    _userMutatedHistory = true;
+    unawaited(_persistHistory());
+    notifyListeners();
+  }
+
   Future<void> _persistHistory() async {
     try {
       final payload = <String, dynamic>{
@@ -1129,6 +1280,7 @@ class NavigationController extends ChangeNotifier {
         if (_customWaypoint != null)
           'customWaypoint': _waypointToJson(_customWaypoint!),
         'savedWaypointIds': _savedWaypointIds.toList(growable: false),
+        'recentSearches': [for (final r in _recentSearches) _placeToJson(r)],
         'history': [for (final entry in _history) entry.toJson()],
       };
       await _storage.write(_storageKey, jsonEncode(payload));
@@ -1426,7 +1578,7 @@ class NavigationController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Mengubah alat pengeditan saat Mode Edit Hambatan Jalan aktif (Macet/Tutup vs Edit 1 Arah).
+  /// Mengubah alat pengeditan saat Mode Edit Hambatan Jalan aktif (Macet vs Tutup Jalan vs Edit 1 Arah).
   void setObstacleEditTool(ObstacleEditTool tool) {
     if (_obstacleEditTool == tool) return;
     _obstacleEditTool = tool;
@@ -1642,6 +1794,7 @@ class NavigationController extends ChangeNotifier {
     PlaceSearchResult place, {
     bool openMap = true,
   }) {
+    recordRecentSearch(place);
     final nodeId = _ensurePlaceNodeInGraph(place);
     final wp = place.toWaypoint(nodeId: nodeId);
     setOriginWaypoint(wp, focusCamera: true, openMap: openMap);
@@ -1652,6 +1805,7 @@ class NavigationController extends ChangeNotifier {
     PlaceSearchResult place, {
     bool openMap = true,
   }) {
+    recordRecentSearch(place);
     final nodeId = _ensurePlaceNodeInGraph(place);
     final wp = place.toWaypoint(nodeId: nodeId);
     _customWaypoint = wp;
@@ -1718,10 +1872,12 @@ class NavigationController extends ChangeNotifier {
       final isSerangOsmAnchor = anchors[i].$3;
       final mid = lerpLatLng(position, anchor.position, 0.5);
       final geom = <LatLng>[position, mid, anchor.position];
-      // Bila titik berada di dalam jangkauan jalan OSM Serang nyata (<= 1.2 km dari simpang OSM),
-      // sambungkan langsung ke jaringan 774 ruas OSM agar edit hambatan/macet/1-arah langsung
-      // dapat mengalihkan rute ke jalan-jalan alternatif di sekitarnya.
-      final snapDirectlyToOsm = isSerangOsmAnchor && dKm <= 1.2;
+      // Pada mode nyata (OSRM aktif), garis sambung lurus mentah HANYA dianggap ter-snap
+      // bila berjarak <= 28 m (menyentuh badan jalan); sisanya wajib diselaraskan ke jalan
+      // raya asli via OSRM agar tidak pernah memotong blok rumah/sawah/sungai secara lurus.
+      final snapDirectlyToOsm = _osrmService.enabled
+          ? dKm <= 0.028
+          : (isSerangOsmAnchor && dKm <= 0.35);
       newEdges.add(
         RoadEdge(
           id: 'e_dyn_conn_${nodeId}_${anchor.id}',
@@ -1872,10 +2028,16 @@ class NavigationController extends ChangeNotifier {
     if (_isEditObstaclesMode) {
       final hitEdge = _pickObstacleEdgeForTap(tapPos);
       if (hitEdge != null) {
-        if (_obstacleEditTool == ObstacleEditTool.oneWay) {
-          _cycleEdgeOneWay(hitEdge);
-        } else {
-          _cycleEdgeTraffic(hitEdge);
+        switch (_obstacleEditTool) {
+          case ObstacleEditTool.traffic:
+            _cycleEdgeTraffic(hitEdge);
+            break;
+          case ObstacleEditTool.block:
+            _toggleEdgeBlocked(hitEdge);
+            break;
+          case ObstacleEditTool.oneWay:
+            _cycleEdgeOneWay(hitEdge);
+            break;
         }
         return;
       }
@@ -2014,16 +2176,33 @@ class NavigationController extends ChangeNotifier {
     final edge = _map.edgeById(edgeId);
     if (edge == null) return;
     final tool = forceTool ?? _obstacleEditTool;
-    if (tool == ObstacleEditTool.oneWay) {
-      _cycleEdgeOneWay(edge);
-    } else {
-      _cycleEdgeTraffic(edge);
+    switch (tool) {
+      case ObstacleEditTool.traffic:
+        _cycleEdgeTraffic(edge);
+        break;
+      case ObstacleEditTool.block:
+        _toggleEdgeBlocked(edge);
+        break;
+      case ObstacleEditTool.oneWay:
+        _cycleEdgeOneWay(edge);
+        break;
     }
   }
 
+  static String _normalizeStreetTitle(String raw) {
+    return raw
+        .toLowerCase()
+        .replaceAll('jalan ', 'jl ')
+        .replaceAll('raya ', '')
+        .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
   /// Menemukan ruas jalan lain yang berhimpit di badan jalan fisik yang sama
-  /// (mis. ruas dinamis `e_osrm_dyn_*` di atas ruas OSM `e_osm_*`) agar pengeditan
-  /// macet/tutup/1 arah berlaku konsisten tanpa "bocor" lewat ruas tumpang tindih.
+  /// (termasuk jalur kembar dual-carriageway `e_osm_` seperti Jalan Raya Petir dan
+  /// ruas dinamis `e_osrm_dyn_*`) agar pengeditan macet/tutup/1 arah berlaku
+  /// konsisten tanpa "bocor" lewat jalur sebelahnya — namun tidak menutup Jalan Tikus.
   List<RoadEdge> _findCoLocatedRoadEdges(RoadEdge source) {
     if (source.geometry.length < 2) return const [];
     final overlaps = <RoadEdge>[];
@@ -2033,18 +2212,48 @@ class NavigationController extends ChangeNotifier {
     final srcMid = source.midpoint;
     final srcP75 = sourcePts[
         (sourcePts.length * 0.75).floor().clamp(0, sourcePts.length - 1)];
+    final sourceIsDyn = source.id.startsWith('e_osrm_dyn_');
+    final normSourceName = _normalizeStreetTitle(source.roadName);
 
     for (final other in _map.edges) {
       if (other.id == source.id || other.geometry.length < 2) continue;
       if (other.isJalanTikus && !_isJalanTikusMode) continue;
-      final sourceIsDyn = source.id.startsWith('e_osrm_dyn_');
-      final otherIsDyn = other.id.startsWith('e_osrm_dyn_');
-      if (!sourceIsDyn && !otherIsDyn) continue;
+      if (source.isJalanTikus != other.isJalanTikus) continue;
 
+      final otherIsDyn = other.id.startsWith('e_osrm_dyn_');
       final oPts = other.geometry;
       final oP25 = oPts[(oPts.length * 0.25).floor().clamp(0, oPts.length - 1)];
       final oMid = other.midpoint;
       final oP75 = oPts[(oPts.length * 0.75).floor().clamp(0, oPts.length - 1)];
+
+      if (!sourceIsDyn && !otherIsDyn) {
+        final srcBearing = bearingDegrees(sourcePts.first, sourcePts.last);
+        final othBearing = bearingDegrees(oPts.first, oPts.last);
+        final bearingDiff =
+            (((othBearing - srcBearing + 540.0) % 360.0) - 180.0).abs();
+        final isParallel = bearingDiff <= 30.0 || bearingDiff >= 150.0;
+        if (!isParallel) continue;
+
+        final sameStreetName =
+            normSourceName.isNotEmpty &&
+            normSourceName == _normalizeStreetTitle(other.roadName);
+        final maxMidKm = sameStreetName ? 0.055 : 0.040;
+        final maxQuartKm = sameStreetName ? 0.068 : 0.048;
+
+        final oOnSrcTwin =
+            source.distanceToLatLngKm(oMid) <= maxMidKm &&
+            (source.distanceToLatLngKm(oP25) <= maxQuartKm ||
+                source.distanceToLatLngKm(oP75) <= maxQuartKm);
+        final srcOnOTwin =
+            other.distanceToLatLngKm(srcMid) <= maxMidKm &&
+            (other.distanceToLatLngKm(srcP25) <= maxQuartKm ||
+                other.distanceToLatLngKm(srcP75) <= maxQuartKm);
+
+        if (oOnSrcTwin || srcOnOTwin) {
+          overlaps.add(other);
+        }
+        continue;
+      }
 
       final otherOnSource =
           source.distanceToLatLngKm(oP25) <= 0.11 &&
@@ -2090,26 +2299,25 @@ class NavigationController extends ChangeNotifier {
     return _map.edgesFrom(nodeId).any((e) => e.id.startsWith('e_osm_'));
   }
 
-  bool _isNodeConnectedToSerangOsm(String nodeId) {
-    if (_isRawSerangOsmNode(nodeId)) return true;
-    for (final e in _map.edgesFrom(nodeId)) {
-      if (e.id.startsWith('e_dyn_conn_') && e.isOsrmSnapped) {
-        final other = _map.otherNodeId(e, nodeId);
-        if (_isRawSerangOsmNode(other)) return true;
-      }
-    }
-    return false;
-  }
-
   void _cycleEdgeTraffic(RoadEdge edge) {
-    if (_phase == RidePhase.riding) return;
-
     final nextTraffic = switch (edge.traffic) {
       RoadTraffic.lancar => RoadTraffic.sedang,
       RoadTraffic.sedang => RoadTraffic.padat,
-      RoadTraffic.padat => RoadTraffic.blocked,
-      RoadTraffic.blocked => RoadTraffic.lancar,
+      RoadTraffic.padat => RoadTraffic.lancar,
+      RoadTraffic.blocked => RoadTraffic.sedang,
     };
+    _applyTrafficEdit(edge, nextTraffic);
+  }
+
+  void _toggleEdgeBlocked(RoadEdge edge) {
+    final nextTraffic = edge.traffic == RoadTraffic.blocked
+        ? RoadTraffic.lancar
+        : RoadTraffic.blocked;
+    _applyTrafficEdit(edge, nextTraffic);
+  }
+
+  void _applyTrafficEdit(RoadEdge edge, RoadTraffic nextTraffic) {
+    if (_phase == RidePhase.riding) return;
 
     final prevEdgePath = _activeResult?.edgePath.join('|') ?? '';
     final updatedEdge = edge.copyWith(traffic: nextTraffic);
@@ -2142,7 +2350,9 @@ class NavigationController extends ChangeNotifier {
           nextTraffic != RoadTraffic.lancar &&
           !nextRes.edgePath.contains(edge.id);
       _lastObstacleEditNotice = nextRes != null && !nextRes.found
-          ? '${edge.roadName} → $trafficText · Tidak ada jalur alternatif'
+          ? (nextRes.recommendJalanTikus
+                ? '${edge.roadName} → $trafficText · Aktifkan Jalan Tikus untuk pintas motor'
+                : '${edge.roadName} → $trafficText · Tidak ada jalur alternatif')
           : rerouted
           ? '${edge.roadName} → $trafficText · Rute dialihkan'
           : avoidsBlocked
@@ -2234,7 +2444,9 @@ class NavigationController extends ChangeNotifier {
           nextRes.found &&
           nextRes.edgePath.join('|') != prevEdgePath;
       _lastObstacleEditNotice = nextRes != null && !nextRes.found
-          ? '${edge.roadName} → $dirText · Tidak ada jalur alternatif'
+          ? (nextRes.recommendJalanTikus
+                ? '${edge.roadName} → $dirText · Aktifkan Jalan Tikus untuk pintas motor'
+                : '${edge.roadName} → $dirText · Tidak ada jalur alternatif')
           : rerouted
           ? '${edge.roadName} → $dirText · Rute dialihkan'
           : '${edge.roadName} → $dirText';
@@ -2279,6 +2491,11 @@ class NavigationController extends ChangeNotifier {
 
     // Jika rute sudah punya segmen OSRM/OSM asli yang menghubungkan origin -> target,
     // prioritaskan evaluasi hanya di atas ruas asli agar tidak melenceng keluar jalur.
+    final bool hasRoadClosures = _map.edges.any(
+      (e) =>
+          e.traffic == RoadTraffic.blocked ||
+          e.oneWay != OneWayDirection.none,
+    );
     final scopedPairEdges =
         _scopedCorridorEdgeIdsByPair['$_riderOriginNodeId->${target.nodeId}'];
     AStarResult result = _pathfinder.findPath(
@@ -2298,7 +2515,9 @@ class NavigationController extends ChangeNotifier {
         excludeUnsnappedApprox: true,
       );
     }
-    if (!result.found) {
+    final bool allowUnsnappedFallback =
+        !_osrmService.enabled || (!preserveObstacleEdits && !hasRoadClosures);
+    if (!result.found && allowUnsnappedFallback) {
       result = _pathfinder.findPath(
         map: _map,
         originNodeId: _riderOriginNodeId,
@@ -2320,10 +2539,6 @@ class NavigationController extends ChangeNotifier {
         target.nodeId.startsWith('n_dyn_') ||
         target.nodeId.startsWith('n_pick_') ||
         target.nodeId.startsWith('n_tap_');
-    final bool insideSerangOsm =
-        haversineDistanceKm(originPos, target.position) < 18.0 &&
-        _isNodeConnectedToSerangOsm(_riderOriginNodeId) &&
-        _isNodeConnectedToSerangOsm(target.nodeId);
     final bool hasEditedDynamicForPair = _map.edges.any(
       (e) =>
           e.id.startsWith(
@@ -2344,15 +2559,59 @@ class NavigationController extends ChangeNotifier {
                 'e_osrm_dyn_${_riderOriginNodeId}_${target.nodeId}_',
               ),
         );
+    final hasAnySnappedDynForPair =
+        involvesDynamic &&
+        _map.edges.any(
+          (e) =>
+              e.isOsrmSnapped &&
+              e.id.startsWith(
+                'e_osrm_dyn_${_riderOriginNodeId}_${target.nodeId}_',
+              ),
+        );
     final needsDynamicOsrm =
         _osrmService.enabled &&
         !preserveObstacleEdits &&
         !hasEditedDynamicForPair &&
-        (usesApproxEdge ||
-            (involvesDynamic && !insideSerangOsm) ||
+        (!result.found ||
+            usesApproxEdge ||
+            (involvesDynamic && !hasAnySnappedDynForPair) ||
             needsTikusRefresh ||
             destOffRoad.isOffRoad ||
             originOffRoad.isOffRoad);
+
+    // Jika jalur utama tertutup / tidak tersambung via jalan raya dan mode Jalan Tikus belum aktif,
+    // periksa apakah rute motor Jalan Tikus masih dapat mencapai tujuan agar dapat direkomendasikan.
+    if (!result.found &&
+        !_isJalanTikusMode &&
+        !destOffRoad.isOffRoad &&
+        !originOffRoad.isOffRoad &&
+        !needsDynamicOsrm) {
+      final tikusProbe = _pathfinder.findPath(
+        map: _map,
+        originNodeId: _riderOriginNodeId,
+        destinationNodeId: target.nodeId,
+        allowJalanTikus: true,
+        excludeUnsnappedApprox: true,
+      );
+      if (tikusProbe.found) {
+        result = result.copyWith(
+          hasNoRoadAccess: true,
+          isCompletelyOffRoad: true,
+          recommendJalanTikus: true,
+          offRoadWarningMessage:
+              'Jalan utama menuju ${target.name} tidak dapat dilalui/tertutup. '
+              'Aktifkan Jalan Tikus (khusus motor) untuk menggunakan rute alternatif gang.',
+        );
+      } else if (preserveObstacleEdits || hasRoadClosures) {
+        result = result.copyWith(
+          hasNoRoadAccess: true,
+          isCompletelyOffRoad: true,
+          offRoadWarningMessage:
+              'Tidak ada jalur motor yang tersisa menuju ${target.name} karena penutupan jalan. '
+              'Buka kembali salah satu ruas atau periksa rute alternatif.',
+        );
+      }
+    }
 
     // Terapkan peringatan & jalur titik-titik (gaya jalan kaki) secara instan jika
     // titik berada di laut, pulau terpisah, atau puncak gunung.
@@ -2412,7 +2671,7 @@ class NavigationController extends ChangeNotifier {
           isSnappingPending: needsDynamicOsrm,
         );
       }
-    } else if (needsDynamicOsrm && usesApproxEdge) {
+    } else if (needsDynamicOsrm && (usesApproxEdge || !result.found)) {
       result = result.copyWith(isSnappingPending: true);
     }
 
@@ -2499,27 +2758,61 @@ class NavigationController extends ChangeNotifier {
       }
     }
 
-    final fetchRes = await _osrmService.fetchDynamicPointToPointRoutes(
+    final pendingConnectors = <({String id, LatLng from, LatLng to})>[];
+    final removableConnIds = <String>{};
+    if (!destDetect.isOffRoad && !originDetect.isOffRoad) {
+      for (final dynId in [originNodeId, destinationNodeId]) {
+        for (final e in _map.edgesFrom(dynId)) {
+          if (e.id.startsWith('e_dyn_conn_') && !e.isOsrmSnapped) {
+            final fN = _map.nodeById(e.fromNodeId);
+            final tN = _map.nodeById(e.toNodeId);
+            if (fN != null && tN != null) {
+              pendingConnectors.add((
+                id: e.id,
+                from: fN.position,
+                to: tN.position,
+              ));
+              removableConnIds.add(e.id);
+            }
+          }
+        }
+      }
+    }
+
+    final routeFuture = _osrmService.fetchDynamicPointToPointRoutes(
       from: fromNode.position,
       to: toNode.position,
       includeJalanTikus: _isJalanTikusMode,
       arterialViaHints: arterialViaHints,
     );
+    final connFuture = pendingConnectors.isNotEmpty
+        ? _osrmService.fetchSnappedConnectors(
+            connectors: pendingConnectors,
+            includeJalanTikus: _isJalanTikusMode,
+          )
+        : Future.value(const <String, List<LatLng>>{});
+
+    final fetchRes = await routeFuture;
+    final snappedConnMap = await connFuture;
     if (_disposed || triggerId != _searchTriggerId) return;
 
-    const double offRoadThresholdM = 180.0;
+    const double walkingGapThresholdM = 28.0;
+    const double noAccessWarningThresholdM = 55.0;
     final bool destOffRoad =
         destDetect.isOffRoad ||
         fetchRes.noRouteFound ||
-        fetchRes.destinationOffRoadMeters > offRoadThresholdM;
+        fetchRes.destinationOffRoadMeters > noAccessWarningThresholdM;
     final bool originOffRoad =
         originDetect.isOffRoad ||
-        fetchRes.originOffRoadMeters > offRoadThresholdM;
+        fetchRes.originOffRoadMeters > noAccessWarningThresholdM;
 
     // Jika OSRM tidak menemukan jalur jalan raya sama sekali (mis. laut lepas / pulau terisolasi)
     if (fetchRes.paths.isEmpty) {
       final hasOffRoad =
-          destOffRoad || originOffRoad || fetchRes.noRouteFound;
+          destOffRoad ||
+          originOffRoad ||
+          fetchRes.noRouteFound ||
+          fetchRes.canReachViaJalanTikus;
       if (_activeResult != null) {
         final effectiveDetect = destDetect.isOffRoad
             ? destDetect
@@ -2530,16 +2823,19 @@ class NavigationController extends ChangeNotifier {
                       kind: OffRoadAreaKind.offRoadGeneral,
                       isCompletelyUnreachableByRoad: true,
                     ));
+        final msg = fetchRes.canReachViaJalanTikus && !_isJalanTikusMode
+            ? 'Jalan utama tidak dapat menembus menuju $destinationName. '
+                  'Aktifkan Jalan Tikus (khusus motor) untuk mencoba rute gang.'
+            : effectiveDetect.buildWarningMessage(
+                destinationName,
+                offRoadDistanceMeters: fetchRes.destinationOffRoadMeters,
+              );
         _activeResult = _activeResult!.copyWith(
           isSnappingPending: false,
           hasNoRoadAccess: hasOffRoad,
           isCompletelyOffRoad: hasOffRoad,
-          offRoadWarningMessage: hasOffRoad
-              ? effectiveDetect.buildWarningMessage(
-                  destinationName,
-                  offRoadDistanceMeters: fetchRes.destinationOffRoadMeters,
-                )
-              : null,
+          recommendJalanTikus: fetchRes.canReachViaJalanTikus && !_isJalanTikusMode,
+          offRoadWarningMessage: hasOffRoad ? msg : null,
           walkingConnectorPoints: hasOffRoad
               ? [fromNode.position, toNode.position]
               : const [],
@@ -2550,15 +2846,20 @@ class NavigationController extends ChangeNotifier {
     }
 
     final firstPath = fetchRes.paths.first;
-    final bool hasRealDestGap =
-        haversineDistanceKm(firstPath.snappedTo, toNode.position) * 1000.0 >
-        offRoadThresholdM;
-    final bool hasRealOriginGap =
-        haversineDistanceKm(fromNode.position, firstPath.snappedFrom) * 1000.0 >
-        offRoadThresholdM;
-
-    final bool effectiveDestOffRoad = destOffRoad || hasRealDestGap;
-    final bool effectiveOriginOffRoad = originOffRoad || hasRealOriginGap;
+    final double actualDestGapM =
+        haversineDistanceKm(firstPath.snappedTo, toNode.position) * 1000.0;
+    final double actualOriginGapM =
+        haversineDistanceKm(fromNode.position, firstPath.snappedFrom) * 1000.0;
+    final bool hasRealDestGap = actualDestGapM > walkingGapThresholdM;
+    final bool hasRealOriginGap = actualOriginGapM > walkingGapThresholdM;
+    final bool needsDestWarning =
+        destOffRoad || actualDestGapM > noAccessWarningThresholdM;
+    final bool needsOriginWarning =
+        originOffRoad || actualOriginGapM > noAccessWarningThresholdM;
+    final bool recommendTikus =
+        fetchRes.canReachViaJalanTikus && !_isJalanTikusMode;
+    final bool effectiveDestOffRoad = needsDestWarning;
+    final bool effectiveOriginOffRoad = needsOriginWarning;
 
     // Jika jarak ke jalan terdekat terlalu ekstrem (> 20 km di tengah laut/hutan tanpa jalan),
     // tandai sepenuhnya tidak ada jalur motor & tampilkan garis titik-titik dari Start -> Goal.
@@ -2594,10 +2895,10 @@ class NavigationController extends ChangeNotifier {
     final extraNodes = <RoadNode>[];
     final extraEdges = <RoadEdge>[];
 
-    // Jika tujuan berada di area tanpa jalan (laut/gunung/non-jalan > 180 m),
+    // Jika tujuan berada di area tanpa jalan (atau jauh dari tepi jalan > 28 m),
     // hentikan ujung jalur motor TEPAT di titik jalan terakhir (`snappedTo`)!
     String effectiveTargetId = destinationNodeId;
-    if (effectiveDestOffRoad && hasRealDestGap) {
+    if (hasRealDestGap) {
       effectiveTargetId =
           'n_osrm_road_end_${originNodeId}_$destinationNodeId';
       extraNodes.add(
@@ -2612,7 +2913,7 @@ class NavigationController extends ChangeNotifier {
     }
 
     String effectiveOriginId = originNodeId;
-    if (effectiveOriginOffRoad && hasRealOriginGap) {
+    if (hasRealOriginGap) {
       effectiveOriginId =
           'n_osrm_road_start_${originNodeId}_$destinationNodeId';
       extraNodes.add(
@@ -2711,11 +3012,28 @@ class NavigationController extends ChangeNotifier {
         'n_osrm_mid_${effectiveOriginId}_${effectiveTargetId}_';
     final staleEdgePrefix =
         'e_osrm_dyn_${effectiveOriginId}_${effectiveTargetId}_';
+    final connUpdates = <String, RoadEdge>{};
+    final connRemovals = <String>[];
+    for (final cid in removableConnIds) {
+      final snappedGeom = snappedConnMap[cid];
+      final origEdge = _map.edgeById(cid);
+      if (snappedGeom != null && origEdge != null && snappedGeom.length >= 2) {
+        connUpdates[cid] = origEdge.copyWith(
+          geometry: snappedGeom,
+          isOsrmSnapped: true,
+        );
+      } else {
+        connRemovals.add(cid);
+      }
+    }
+    if (connUpdates.isNotEmpty) {
+      _map = _map.withUpdatedEdges(connUpdates);
+    }
     _map = _map.withAppendedGraph(
       extraNodes: extraNodes,
       extraEdges: extraEdges,
       removeNodePrefixes: [staleNodePrefix],
-      removeEdgePrefixes: [staleEdgePrefix],
+      removeEdgePrefixes: [staleEdgePrefix, ...connRemovals],
     );
     _cachedDynamicGraph = null;
     _cachedGraphKey = null;
@@ -2758,17 +3076,41 @@ class NavigationController extends ChangeNotifier {
           excludeUnsnappedApprox: true,
         );
       }
-      if (!snappedRes.found) {
-        snappedRes = _pathfinder.findPath(
+
+      if (!snappedRes.found && !_isJalanTikusMode) {
+        final tikusCheck = _pathfinder.findPath(
           map: _map,
           originNodeId: effectiveOriginId,
           destinationNodeId: effectiveTargetId,
-          allowJalanTikus: _isJalanTikusMode,
-          excludeUnsnappedApprox: false,
+          allowJalanTikus: true,
+          excludeUnsnappedApprox: true,
         );
+        if (tikusCheck.found) {
+          snappedRes = snappedRes.copyWith(
+            hasNoRoadAccess: true,
+            isCompletelyOffRoad: true,
+            recommendJalanTikus: true,
+            offRoadWarningMessage:
+                'Jalan utama terhalang/tidak tersambung menuju $destinationName. '
+                'Aktifkan Jalan Tikus (khusus motor) untuk mencoba rute gang.',
+          );
+        }
       }
 
-      if (effectiveDestOffRoad || effectiveOriginOffRoad) {
+      final destWalkPts = hasRealDestGap || destDetect.isOffRoad
+          ? <LatLng>[firstPath.snappedTo, toNode.position]
+          : const <LatLng>[];
+      final originWalkPts = hasRealOriginGap
+          ? <LatLng>[fromNode.position, firstPath.snappedFrom]
+          : const <LatLng>[];
+
+      if (effectiveDestOffRoad ||
+          effectiveOriginOffRoad ||
+          recommendTikus ||
+          destWalkPts.isNotEmpty ||
+          originWalkPts.isNotEmpty) {
+        final showBanner =
+            effectiveDestOffRoad || effectiveOriginOffRoad || recommendTikus;
         final effectiveDetect = destDetect.isOffRoad
             ? destDetect
             : (originDetect.isOffRoad
@@ -2778,29 +3120,24 @@ class NavigationController extends ChangeNotifier {
                       kind: OffRoadAreaKind.offRoadGeneral,
                       isCompletelyUnreachableByRoad: false,
                     ));
-        final destWalkPts = hasRealDestGap
-            ? <LatLng>[firstPath.snappedTo, toNode.position]
-            : (destDetect.isOffRoad
-                  ? <LatLng>[firstPath.snappedTo, toNode.position]
-                  : const <LatLng>[]);
-        final originWalkPts = hasRealOriginGap
-            ? <LatLng>[fromNode.position, firstPath.snappedFrom]
-            : const <LatLng>[];
         final offRoadMeters = effectiveDestOffRoad
-            ? math.max(
-                fetchRes.destinationOffRoadMeters,
-                haversineDistanceKm(firstPath.snappedTo, toNode.position) *
-                    1000.0,
-              )
-            : fetchRes.originOffRoadMeters;
+            ? math.max(fetchRes.destinationOffRoadMeters, actualDestGapM)
+            : math.max(fetchRes.originOffRoadMeters, actualOriginGapM);
+        final warningMsg = recommendTikus
+            ? 'Jalan utama menuju $destinationName berhenti ±${actualDestGapM.round()} m dari lokasi. '
+                  'Aktifkan Jalan Tikus (khusus motor) untuk masuk melalui jalur alternatif.'
+            : effectiveDetect.buildWarningMessage(
+                effectiveDestOffRoad ? destinationName : activeOriginLabel,
+                offRoadDistanceMeters: offRoadMeters,
+              );
 
         snappedRes = snappedRes.copyWith(
-          hasNoRoadAccess: true,
+          hasNoRoadAccess: showBanner || snappedRes.hasNoRoadAccess,
           isCompletelyOffRoad: !snappedRes.found,
-          offRoadWarningMessage: effectiveDetect.buildWarningMessage(
-            effectiveDestOffRoad ? destinationName : activeOriginLabel,
-            offRoadDistanceMeters: offRoadMeters,
-          ),
+          recommendJalanTikus: recommendTikus || snappedRes.recommendJalanTikus,
+          offRoadWarningMessage: showBanner
+              ? (snappedRes.offRoadWarningMessage ?? warningMsg)
+              : null,
           walkingConnectorPoints: destWalkPts,
           originWalkingConnectorPoints: originWalkPts,
           isSnappingPending: false,
@@ -2880,6 +3217,7 @@ class NavigationController extends ChangeNotifier {
         originNodeId: _riderOriginNodeId,
         destinationNodeId: _selectedWaypoint!.nodeId,
         allowJalanTikus: _isJalanTikusMode,
+        excludeUnsnappedApprox: _osrmService.enabled,
       );
     }
     notifyListeners();
@@ -3026,6 +3364,7 @@ class NavigationController extends ChangeNotifier {
         originNodeId: _riderOriginNodeId,
         destinationNodeId: _selectedWaypoint!.nodeId,
         allowJalanTikus: _isJalanTikusMode,
+        excludeUnsnappedApprox: _osrmService.enabled,
       );
     }
     notifyListeners();
